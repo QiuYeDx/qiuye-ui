@@ -1112,7 +1112,7 @@ export const componentRegistry: ComponentRegistry = {
           {
             name: "side",
             type: "\"top\" | \"right\" | \"bottom\" | \"left\"",
-            description: "首选方向；放不下且对侧更宽裕时自动翻转。跨方向滑动时箭头在途中隐藏，到位后在新的一侧出现。",
+            description: "首选方向；放不下且对侧更宽裕时自动翻转。跨方向滑动时箭头先缩回气泡，快到位时从新的一侧伸出来。",
             required: false,
             default: "\"top\"（或 Provider 的 side）",
           },
@@ -1260,7 +1260,7 @@ export const componentRegistry: ComponentRegistry = {
         ],
       },
     ],
-    version: "1.0.0",
+    version: "1.1.0",
     author: "QiuYeDx",
     tags: ["tooltip", "提示", "共享元素", "单例", "形变", "平滑圆角", "快捷键", "弹簧动画"],
     cliName: "morph-tooltip",

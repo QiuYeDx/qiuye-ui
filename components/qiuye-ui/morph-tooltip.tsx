@@ -7,10 +7,11 @@ import {
   animate,
   cancelFrame,
   frame,
+  frameData,
   motion,
   useMotionValue,
+  type MotionStyle,
   type MotionValue,
-  type TargetAndTransition,
 } from "motion/react";
 
 import { cn } from "@/lib/utils";
@@ -406,10 +407,10 @@ const MORPH_TOOLTIP_CSS = `
     white-space: normal;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    /* 文字色不在这里过渡：底色与文字色同时经过中灰时文字会消失。新旧内容层各用各的颜色交叉淡入。 */
     transition:
-      background-color 180ms ease,
-      color 180ms ease,
-      box-shadow 180ms ease;
+      background-color 260ms ease,
+      box-shadow 260ms ease;
   }
   /* 深色主题：浮起的表面比卡片与悬停中的按钮更亮一点（接近 Apple 的 elevated 深色） */
   :where(.dark, [data-theme="dark"]) .qy-morph-tooltip-surface {
@@ -450,7 +451,7 @@ const MORPH_TOOLTIP_CSS = `
     corner-shape: inherit;
     box-shadow: inset 0 0 0 1px var(--qy-morph-tooltip-ring);
     pointer-events: none;
-    transition: box-shadow 180ms ease;
+    transition: box-shadow 260ms ease;
   }
   .qy-morph-tooltip-clip {
     position: absolute;
@@ -459,12 +460,23 @@ const MORPH_TOOLTIP_CSS = `
     border-radius: inherit;
     corner-shape: inherit;
   }
+  /* 形变途中内容比表面大时，被裁的边缘渐隐而不是硬切；渐隐宽度随超出量连续变化，到位后归零并移除。 */
+  .qy-morph-tooltip-clip[data-fading] {
+    --qy-morph-tooltip-fade-along: linear-gradient(to right, transparent, #000 var(--qy-morph-tooltip-fade-x, 0px), #000 calc(100% - var(--qy-morph-tooltip-fade-x, 0px)), transparent);
+    --qy-morph-tooltip-fade-across: linear-gradient(to bottom, transparent, #000 var(--qy-morph-tooltip-fade-y, 0px), #000 calc(100% - var(--qy-morph-tooltip-fade-y, 0px)), transparent);
+    -webkit-mask-image: var(--qy-morph-tooltip-fade-along), var(--qy-morph-tooltip-fade-across);
+    mask-image: var(--qy-morph-tooltip-fade-along), var(--qy-morph-tooltip-fade-across);
+    -webkit-mask-composite: source-in;
+    mask-composite: intersect;
+  }
 
-  /* 内容层：以表面中心为锚点（宽高在测量后固定，形变时文字不重排）。 */
+  /* 内容层：与表面中心对齐（宽高在测量后固定，形变时文字不重排）。居中的位移写在 transform 里，
+     停稳时恰好为 0：形变途中不会被布局取整带着抖动，停下后文字保持清晰。 */
   .qy-morph-tooltip-content {
     position: absolute;
-    top: 50%;
-    left: 50%;
+    top: 0;
+    left: 0;
+    will-change: transform, opacity;
     box-sizing: border-box;
     display: flex;
     align-items: center;
@@ -473,6 +485,7 @@ const MORPH_TOOLTIP_CSS = `
     max-width: min(var(--qy-morph-tooltip-max-width, 280px), calc(100vw - 16px));
     margin: 0;
     padding: 6px 10px;
+    transition: color 260ms ease;
   }
   .qy-morph-tooltip-content[aria-hidden] {
     pointer-events: none;
@@ -513,8 +526,8 @@ const MORPH_TOOLTIP_CSS = `
     line-height: 1;
     font-variant-numeric: tabular-nums;
     transition:
-      background-color 180ms ease,
-      color 180ms ease;
+      background-color 260ms ease,
+      color 260ms ease;
   }
 
   /* 箭头：表面的子元素但在裁切层之外；底色继承表面（含用户类名与过渡中的颜色），
@@ -541,18 +554,18 @@ const MORPH_TOOLTIP_CSS = `
     fill: none;
     stroke: var(--qy-morph-tooltip-ring);
     stroke-width: 2px;
-    transition: stroke 180ms ease;
+    transition: stroke 260ms ease;
   }
-  .qy-morph-tooltip[data-side="top"] .qy-morph-tooltip-arrow {
+  .qy-morph-tooltip-arrow[data-side="top"] {
     top: calc(100% - 1px);
   }
-  .qy-morph-tooltip[data-side="bottom"] .qy-morph-tooltip-arrow {
+  .qy-morph-tooltip-arrow[data-side="bottom"] {
     top: -5px;
   }
-  .qy-morph-tooltip[data-side="left"] .qy-morph-tooltip-arrow {
+  .qy-morph-tooltip-arrow[data-side="left"] {
     left: calc(100% - 3px);
   }
-  .qy-morph-tooltip[data-side="right"] .qy-morph-tooltip-arrow {
+  .qy-morph-tooltip-arrow[data-side="right"] {
     left: -7px;
   }
 
@@ -590,34 +603,53 @@ const SR_ONLY_STYLE: React.CSSProperties = {
 /* ------------------------------------------------------------------ */
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
-/** 位置与尺寸的形变：x / y / width / height / 箭头共用 */
-const MORPH_SPRING = { type: "spring", visualDuration: 0.3, bounce: 0.12 } as const;
-/** 形变途中再次换目标（连续扫过）：更紧、不回弹，箭头不会落后指针好几格 */
-const TRACK_SPRING = { type: "spring", visualDuration: 0.15, bounce: 0 } as const;
+/**
+ * 切换的节奏：上一条内容停留不到 PACE_FAST_MS 记为 0（连续扫过），超过 PACE_CALM_MS 记为 1（从容移动），
+ * 中间连续过渡。弹簧时长、交叉淡入的时长与幅度都由它插值，快慢之间没有突变的分界。
+ */
+const PACE_FAST_MS = 50;
+const PACE_CALM_MS = 280;
+/** 位移弹簧的视觉时长（秒）[快, 慢]；扫过时更紧，箭头不会落后指针太多 */
+const MORPH_DURATION = [0.22, 0.36] as const;
+/** 宽高比位移先到位：新内容看清之前气泡已经撑开，不会裁着文字滑一路 */
+const MORPH_SIZE_RATIO = 0.7;
+/** 从容移动时，走得远的多给一点时间（秒），最多加到 MORPH_TRAVEL_REACH 像素 */
+const MORPH_TRAVEL_EXTRA = 0.08;
+const MORPH_TRAVEL_REACH = 400;
 /** 出现时的缩放与位移：短而带一点回弹 */
 const APPEAR_SPRING = { type: "spring", visualDuration: 0.22, bounce: 0.2 } as const;
 const OPACITY_IN = { duration: 0.16, ease: EASE_OUT } as const;
 const OPACITY_OUT = { duration: 0.12, ease: EASE_OUT } as const;
 /** 减少动态效果时只保留的淡入淡出（只用于出现与消失） */
 const REDUCED_FADE = { duration: 0.15, ease: "easeOut" } as const;
-const CONTENT_IN = { duration: 0.12, ease: EASE_OUT } as const;
-const CONTENT_OUT = { duration: 0.12, ease: EASE_OUT } as const;
+/** 内容交叉淡入（秒）[快, 慢]：两条曲线在半透明处相交，途中总亮度基本不变，不会闪出空白气泡 */
+const CONTENT_IN_DURATION = [0.12, 0.3] as const;
+const CONTENT_OUT_DURATION = [0.08, 0.18] as const;
+const CONTENT_IN_EASE = [0.2, 0, 0.2, 1] as const;
+const CONTENT_OUT_EASE = [0.3, 0, 0.6, 1] as const;
+/** 新内容的起始不透明度 [快, 慢]：连续扫过时从半透明开始，文字始终可读 */
+const CONTENT_IN_FROM = [0.5, 0] as const;
+/** 内容的模糊与位移（px）[快, 慢] */
+const CONTENT_BLUR = [1, 4] as const;
+const CONTENT_SHIFT = [3, 10] as const;
+/** 元素之间不足这个距离时位移按比例缩小：密集的格子之间只轻轻一动 */
+const CONTENT_SHIFT_REACH = 40;
 /** 箭头开关时的淡入淡出 */
 const ARROW_FADE = { duration: 0.15, ease: EASE_OUT } as const;
-/** 箭头换边：滑动途中藏起来，气泡快到位时再在新的一侧出现 */
-const ARROW_REVEAL = { duration: 0.12, delay: 0.18, ease: EASE_OUT } as const;
+/** 箭头换边：先缩回气泡里淡出，气泡快到位时再从新的一侧伸出来 */
+const ARROW_HIDE = { duration: 0.1, ease: "easeOut" } as const;
+const ARROW_REVEAL = { duration: 0.18, delay: 0.12, ease: EASE_OUT } as const;
+const ARROW_TUCK = 3;
 
 const APPEAR_SCALE = 0.94;
 const EXIT_SCALE = 0.97;
 const APPEAR_SHIFT = 4;
-const CONTENT_SHIFT = 8;
-const CONTENT_REPLACE_SCALE = 0.96;
-const CONTENT_BLUR = "blur(2px)";
-/**
- * 上一条内容出现不到这么久又换了元素（连续扫过）：新内容直接替换、不再交叉淡入，
- * 让文字在扫动途中始终清晰可读，只有表面在滑动。
- */
-const RAPID_SWITCH_MS = 150;
+const CONTENT_REPLACE_SCALE = 0.94;
+/** 同时存在的退场内容层上限 */
+const MAX_EXITING_LAYERS = 3;
+/** 内容被表面裁掉时边缘渐隐的最大宽度（px），不超过内容层的内边距，完整显示的文字不受影响 */
+const EDGE_FADE_X = 10;
+const EDGE_FADE_Y = 6;
 
 const SURFACE_RADIUS = 10;
 const SURFACE_SMOOTHING = 0.6;
@@ -635,6 +667,20 @@ const INTERACTIVE_CLOSE_DELAY = 120;
 const ARROW_STROKE_PATH =
   "M0 1C1.5 1 2.4 1.7 3.4 3.1L4.25 4.75Q5 6.1 5.75 4.75L6.6 3.1C7.6 1.7 8.5 1 10 1";
 
+/** 箭头缩回气泡的方向（箭头在气泡上的位置与气泡的方向相反） */
+const ARROW_INWARD: Record<MorphTooltipSide, 1 | -1> = { top: -1, bottom: 1, left: -1, right: 1 };
+
+/**
+ * 形变时气泡上保持不动的那一点（占宽高的比例）：朝向元素的那条边的中点。
+ * 宽高与位移的快慢不同，以它为准，气泡长高时不会压到元素上，变宽时向两侧均匀展开。
+ */
+const MORPH_ANCHOR: Record<MorphTooltipSide, readonly [x: number, y: number]> = {
+  top: [0.5, 1],
+  bottom: [0.5, 0],
+  left: [1, 0.5],
+  right: [0, 0.5],
+};
+
 const ARROW_ROTATION: Record<MorphTooltipSide, number> = {
   top: 0,
   bottom: 180,
@@ -645,6 +691,38 @@ const ARROW_ROTATION: Record<MorphTooltipSide, number> = {
 /* ------------------------------------------------------------------ */
 /* 工具函数                                                             */
 /* ------------------------------------------------------------------ */
+
+type PaceRange = readonly [fast: number, calm: number];
+
+const mix = ([fast, calm]: PaceRange, pace: number) => fast + (calm - fast) * pace;
+
+/** 两次切换的间隔（ms）→ 节奏 0–1 */
+function paceOf(interval: number) {
+  return clamp((interval - PACE_FAST_MS) / (PACE_CALM_MS - PACE_FAST_MS), 0, 1);
+}
+
+/**
+ * 上一帧到现在过去的时间（秒）。换目标发生在两帧之间，动画值却还停在上一帧：
+ * 弹簧从上一帧算起，连续扫过时才不会每换一次目标就停顿一帧。
+ */
+function sinceLastFrame() {
+  return clamp(now() - frameData.timestamp, 0, 32) / 1000;
+}
+
+/** 临界阻尼、不回弹；停稳的阈值收紧到看不见的程度，收尾时不会有最后半个像素的跳动 */
+function morphSpring(pace: number, travel = 0) {
+  const extra = MORPH_TRAVEL_EXTRA * Math.min(1, travel / MORPH_TRAVEL_REACH) * pace;
+  return {
+    type: "spring",
+    visualDuration: mix(MORPH_DURATION, pace) + extra,
+    bounce: 0,
+    delay: -sinceLastFrame(),
+    restDelta: 0.05,
+    restSpeed: 1,
+  } as const;
+}
+
+type Spring = ReturnType<typeof morphSpring>;
 
 const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
@@ -926,6 +1004,11 @@ function snapToDevicePixel(value: number) {
   return Math.round(value * dpr) / dpr;
 }
 
+/** 箭头中心沿边离气泡中点的距离 */
+function arrowLeanOf({ side, arrow }: Placement, size: Size) {
+  return arrow - (side === "top" || side === "bottom" ? size.w : size.h) / 2;
+}
+
 const clipAncestorCache = new WeakMap<Element, Element[]>();
 
 /** 会裁切触发元素的祖先（overflow 不是 visible 的元素） */
@@ -993,7 +1076,7 @@ interface ScopeSnapshot {
   open: boolean;
   /** 当前触发元素最新的属性；元素卸载后保留最后一次，供退场使用 */
   props: MorphTooltipProps | null;
-  /** 切换到新元素时，新元素中心相对旧元素中心的方向（-1 / 0 / 1） */
+  /** 切换到新元素时，新元素中心相对旧元素中心的位移（px） */
   dir: { x: number; y: number };
   /** 这次变化发生的时间（performance.now） */
   at: number;
@@ -1272,7 +1355,7 @@ class MorphTooltipScope {
       if (snap.open && snap.activeId === id) return;
       const prevId = snap.activeId;
       const switching = prevId !== null && prevId !== id && (snap.open || this.bubblePresent);
-      const dir = switching ? this.directionBetween(prevId, id) : { x: 0, y: 0 };
+      const dir = switching ? this.displacementBetween(prevId, id) : { x: 0, y: 0 };
       if (snap.open && prevId && prevId !== id) {
         this.records.get(prevId)?.props.onOpenChange?.(false);
       }
@@ -1369,17 +1452,15 @@ class MorphTooltipScope {
     }, delay);
   }
 
-  private directionBetween(fromId: string, toId: string) {
+  private displacementBetween(fromId: string, toId: string) {
     const from = this.records.get(fromId)?.getElement();
     const to = this.records.get(toId)?.getElement();
     if (!from || !to) return { x: 0, y: 0 };
     const a = from.getBoundingClientRect();
     const b = to.getBoundingClientRect();
-    const dx = b.left + b.width / 2 - (a.left + a.width / 2);
-    const dy = b.top + b.height / 2 - (a.top + a.height / 2);
     return {
-      x: Math.abs(dx) < 1 ? 0 : Math.sign(dx),
-      y: Math.abs(dy) < 1 ? 0 : Math.sign(dy),
+      x: b.left + b.width / 2 - (a.left + a.width / 2),
+      y: b.top + b.height / 2 - (a.top + a.height / 2),
     };
   }
 
@@ -1454,29 +1535,45 @@ interface LayerView {
  * - appear：随气泡一起出现，自身不动画
  * - switch：换到另一个元素，沿移动方向滑入并交叉淡入
  * - replace：同一元素上内容换了一条，原地淡入并轻微缩放
- * - instant：直接替换（连续扫过、morph 关闭、减少动态效果）
+ * - instant：直接替换（morph 关闭、减少动态效果）
  */
 type LayerMode = "appear" | "switch" | "replace" | "instant";
+
+/** 一次内容切换：新旧两层共用，保证进出的方向、幅度与节奏一致 */
+interface LayerTransition {
+  mode: LayerMode;
+  /** 沿移动方向的位移（px）：新内容从这里滑入，旧内容滑向相反的一侧 */
+  shift: { x: number; y: number };
+  /** 节奏 0–1，见 PACE_FAST_MS */
+  pace: number;
+}
 
 interface LayerState {
   id: number;
   ownerId: string;
   identity: string;
-  mode: LayerMode;
+  enter: LayerTransition;
   /** 同一元素上的内容换了一条（用于读屏播报） */
   inPlace: boolean;
   /** 表面直接跳到新位置与尺寸（morph 关闭或减少动态效果） */
   jump: boolean;
-  axis: "x" | "y";
-  dir: number;
   /** 这一层出现的时间（来自范围快照） */
   createdAt: number;
   /** 退场中的层保留离场那一刻的内容 */
   view: LayerView;
-  exiting: boolean;
-  exitMode?: "switch" | "replace";
-  exitAxis?: "x" | "y";
-  exitDir?: number;
+  /** 有值表示正在退场 */
+  exit?: LayerTransition;
+}
+
+/** 内容滑动的位移：方向与元素之间的实际位移一致，幅度随距离与节奏收放 */
+function contentShift(displacement: { x: number; y: number }, pace: number) {
+  const distance = Math.hypot(displacement.x, displacement.y);
+  if (distance < 1) return { x: 0, y: 0 };
+  const amount = mix(CONTENT_SHIFT, pace) * Math.min(1, distance / CONTENT_SHIFT_REACH);
+  return {
+    x: (displacement.x / distance) * amount,
+    y: (displacement.y / distance) * amount,
+  };
 }
 
 function viewOf(props: MorphTooltipProps | null, scope: ScopeOptions): LayerView {
@@ -1495,8 +1592,6 @@ function measureLayer(element: HTMLElement, text: boolean): Size {
   const h = parseFloat(style.height) || 0;
   if (text) w = shrinkWrappedText(element, w, h);
   element.style.width = `${w}px`;
-  element.style.marginLeft = `${-w / 2}px`;
-  element.style.marginTop = `${-h / 2}px`;
   return { w, h };
 }
 
@@ -1540,24 +1635,16 @@ function shrinkWrappedText(element: HTMLElement, w: number, h: number) {
   return next;
 }
 
-/** Motion 的完成回调只认退场目标（opacity 为 0），进场被打断时的回调不算 */
-function isExitDefinition(definition: unknown) {
-  return (
-    typeof definition === "object" &&
-    definition !== null &&
-    !Array.isArray(definition) &&
-    (definition as TargetAndTransition).opacity === 0
-  );
-}
-
-const axisOffset = (axis: "x" | "y", value: number) =>
-  axis === "x" ? { x: value, y: 0 } : { x: 0, y: value };
+const LAYER_COLORS = ["color", "--qy-morph-tooltip-key-bg", "--qy-morph-tooltip-key-fg"];
 
 interface TooltipLayerProps {
   layer: LayerState;
   view: LayerView;
   /** 节点内容的宿主（只给仍在显示的节点内容层） */
   host: HTMLElement | null;
+  /** 表面当前的宽高：内容始终与表面中心对齐 */
+  width: MotionValue<number>;
+  height: MotionValue<number>;
   onMeasure: (id: number, size: Size, reason: "mount" | "resize") => void;
   onExitComplete: (id: number) => void;
   onAnnounce: (text: string) => void;
@@ -1567,25 +1654,93 @@ function TooltipLayer({
   layer,
   view,
   host,
+  width,
+  height,
   onMeasure,
   onExitComplete,
   onAnnounce,
 }: TooltipLayerProps) {
   const ref = React.useRef<HTMLDivElement>(null);
   const bodyRef = React.useRef<HTMLDivElement>(null);
-  const exitingRef = React.useRef(layer.exiting);
   const text = isTextContent(view.content);
   const layerId = layer.id;
   const announce = layer.inPlace;
+  const exiting = layer.exit !== undefined;
+  const exitingRef = React.useRef(exiting);
 
   React.useLayoutEffect(() => {
-    exitingRef.current = layer.exiting;
-  }, [layer.exiting]);
+    exitingRef.current = exiting;
+  }, [exiting]);
+
+  // 动画值都由 Motion 的主线程时钟驱动（不走 WAAPI）：与表面的形变逐帧同步，被打断时从当前值继续
+  const { mode, shift, pace } = layer.enter;
+  const animated = mode === "switch" || mode === "replace";
+  const opacity = useMotionValue(
+    mode === "switch" ? mix(CONTENT_IN_FROM, pace) : mode === "replace" ? 0 : 1,
+  );
+  const scale = useMotionValue(mode === "replace" ? CONTENT_REPLACE_SCALE : 1);
+  const slideX = useMotionValue(mode === "switch" ? shift.x : 0);
+  const slideY = useMotionValue(mode === "switch" ? shift.y : 0);
+  const blur = useMotionValue(animated ? mix(CONTENT_BLUR, pace) : 0);
+  const x = useMotionValue(0);
+  const y = useMotionValue(0);
+  const filter = useMotionValue(animated ? `blur(${mix(CONTENT_BLUR, pace)}px)` : "none");
+  const sizeRef = React.useRef<Size | null>(null);
+  /** 这一层自己的文字与键帽颜色：退场时固定下来，表面换成别的配色后旧文字仍然看得清 */
+  const colorsRef = React.useRef<Array<[string, string]>>([]);
+
+  // 位置 = 居中 + 滑动。居中的部分跟着表面的宽高逐帧更新，停稳时恰好为 0
+  const place = React.useCallback(() => {
+    const size = sizeRef.current;
+    if (!size) return;
+    x.set((width.get() - size.w) / 2 + slideX.get());
+    y.set((height.get() - size.h) / 2 + slideY.get());
+  }, [height, slideX, slideY, width, x, y]);
+
+  React.useLayoutEffect(() => {
+    const stops = [width, height, slideX, slideY].map((value) => value.on("change", place));
+    // 去完模糊后移除 filter，文字保持清晰
+    stops.push(
+      blur.on("change", (value) => filter.set(value < 0.05 ? "none" : `blur(${value}px)`)),
+    );
+    return () => stops.forEach((stop) => stop());
+  }, [blur, filter, height, place, slideX, slideY, width]);
+
+  // 进场：淡入、去模糊；滑动与表面用同一种弹簧，像是被气泡带着走
+  const enterRef = React.useRef(layer.enter);
+  React.useLayoutEffect(() => {
+    const enter = enterRef.current;
+    if (enter.mode !== "switch" && enter.mode !== "replace") return;
+    const fade = { duration: mix(CONTENT_IN_DURATION, enter.pace), ease: CONTENT_IN_EASE };
+    const spring = morphSpring(enter.pace);
+    animate(opacity, 1, fade);
+    animate(blur, 0, fade);
+    animate(scale, 1, spring);
+    animate(slideX, 0, spring);
+    animate(slideY, 0, spring);
+  }, [blur, opacity, scale, slideX, slideY]);
+
+  // 退场：从当前状态出发（可能还没完全淡入），滑向反方向、模糊并淡出；同一元素上则原地缩小
+  const exit = layer.exit;
+  React.useLayoutEffect(() => {
+    if (!exit) return;
+    colorsRef.current.forEach(([name, value]) => ref.current?.style.setProperty(name, value));
+    const fade = { duration: mix(CONTENT_OUT_DURATION, exit.pace), ease: CONTENT_OUT_EASE };
+    animate(blur, mix(CONTENT_BLUR, exit.pace), fade);
+    if (exit.mode === "switch") {
+      const spring = morphSpring(exit.pace);
+      animate(slideX, -exit.shift.x, spring);
+      animate(slideY, -exit.shift.y, spring);
+    } else {
+      animate(scale, CONTENT_REPLACE_SCALE, fade);
+    }
+    animate(opacity, 0, { ...fade, onComplete: () => onExitComplete(layerId) });
+  }, [blur, exit, layerId, onExitComplete, opacity, scale, slideX, slideY]);
 
   // 节点内容：把触发元素 Portal 进来的宿主收进这一层；宿主里已经有新内容时，清掉上一次留下的快照。
   // 每次提交都检查一遍，退场途中重新打开（宿主重新有内容）时同样适用。
   React.useLayoutEffect(() => {
-    if (layer.exiting || text || !host) return;
+    if (exiting || text || !host) return;
     const body = bodyRef.current;
     if (!body) return;
     if (host.parentElement !== body) body.appendChild(host);
@@ -1597,10 +1752,21 @@ function TooltipLayer({
   });
 
   // 挂载时（绘制之前）测量，作为表面的目标尺寸；内容自身变化（异步加载、节点更新）时重新测量
+  const measure = React.useCallback(
+    (element: HTMLElement, reason: "mount" | "resize") => {
+      const size = measureLayer(element, text);
+      sizeRef.current = size;
+      const style = getComputedStyle(element);
+      colorsRef.current = LAYER_COLORS.map((name) => [name, style.getPropertyValue(name)]);
+      place();
+      onMeasure(layerId, size, reason);
+    },
+    [layerId, onMeasure, place, text],
+  );
   React.useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    onMeasure(layerId, measureLayer(element, text), "mount");
+    measure(element, "mount");
     if (typeof ResizeObserver === "undefined") return;
     let first = true;
     const observer = new ResizeObserver(() => {
@@ -1609,11 +1775,11 @@ function TooltipLayer({
         return;
       }
       if (exitingRef.current) return;
-      onMeasure(layerId, measureLayer(element, text), "resize");
+      measure(element, "resize");
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [layerId, onMeasure, text]);
+  }, [measure]);
 
   // 同一元素上的内容换了一条（如「复制」→「已复制」）：读屏软件不会重读 aria-describedby，主动播报一次
   React.useLayoutEffect(() => {
@@ -1630,63 +1796,25 @@ function TooltipLayer({
     maxWidthRef.current = view.maxWidth;
     const element = ref.current;
     if (!element || exitingRef.current) return;
-    onMeasure(layerId, measureLayer(element, text), "resize");
-  }, [layerId, onMeasure, text, view.maxWidth]);
-
-  // 进场、常驻与退场的目标都带同一组键（opacity / x / y / scale / filter）：
-  // 少了某个键时 Motion 会为它另起一个立即完成的回退动画，旧内容会被提前移除。
-  let initial: false | TargetAndTransition = false;
-  if (layer.mode === "switch") {
-    initial = {
-      opacity: 0,
-      ...axisOffset(layer.axis, layer.dir * CONTENT_SHIFT),
-      scale: 1,
-      filter: CONTENT_BLUR,
-    };
-  } else if (layer.mode === "replace") {
-    initial = { opacity: 0, x: 0, y: 0, scale: CONTENT_REPLACE_SCALE, filter: CONTENT_BLUR };
-  }
-
-  let target: TargetAndTransition;
-  if (layer.exiting) {
-    // 旧内容：沿移动的反方向滑出（同一元素上则轻微缩小），模糊并淡出
-    const sliding = layer.exitMode === "switch";
-    target = {
-      opacity: 0,
-      ...(sliding
-        ? axisOffset(layer.exitAxis ?? "x", -(layer.exitDir ?? 0) * CONTENT_SHIFT)
-        : { x: 0, y: 0 }),
-      scale: sliding ? 1 : CONTENT_REPLACE_SCALE,
-      filter: ["blur(0px)", CONTENT_BLUR],
-      transition: CONTENT_OUT,
-    };
-  } else if (initial === false) {
-    target = { opacity: 1, x: 0, y: 0, scale: 1, filter: "none" };
-  } else {
-    // 新内容：从移动方向 8px 外滑入、去模糊、淡入；结束后移除 filter，保持文字清晰
-    target = {
-      opacity: 1,
-      x: 0,
-      y: 0,
-      scale: 1,
-      filter: "blur(0px)",
-      transition: CONTENT_IN,
-      transitionEnd: { filter: "none" },
-    };
-  }
+    measure(element, "resize");
+  }, [measure, view.maxWidth]);
 
   return (
     <motion.div
       ref={ref}
       data-slot="morph-tooltip-content"
-      aria-hidden={layer.exiting || undefined}
+      aria-hidden={exiting || undefined}
       className="qy-morph-tooltip-content"
-      style={{ "--qy-morph-tooltip-max-width": view.maxWidth } as React.CSSProperties}
-      initial={initial}
-      animate={target}
-      onAnimationComplete={(definition) => {
-        if (layer.exiting && isExitDefinition(definition)) onExitComplete(layer.id);
-      }}
+      style={
+        {
+          "--qy-morph-tooltip-max-width": view.maxWidth,
+          x,
+          y,
+          scale,
+          opacity,
+          filter,
+        } as MotionStyle
+      }
     >
       {text ? (
         <span className="qy-morph-tooltip-text">{view.content}</span>
@@ -1704,27 +1832,6 @@ function TooltipLayer({
       ) : null}
     </motion.div>
   );
-}
-
-type Spring = typeof MORPH_SPRING | typeof TRACK_SPRING;
-
-/** 把偏移量换到新的基准上并保持速度，继续用弹簧收回到 0 */
-function rebase(
-  base: MotionValue<number>,
-  offset: MotionValue<number>,
-  target: number,
-  spring: Spring,
-) {
-  const visual = base.get() + offset.get();
-  const velocity = offset.getVelocity();
-  base.jump(target);
-  const delta = visual - target;
-  if (Math.abs(delta) < 0.01 && Math.abs(velocity) < 0.01) {
-    offset.jump(0);
-    return;
-  }
-  offset.jump(delta);
-  animate(offset, 0, { ...spring, velocity });
 }
 
 type RelayoutKind = "appear" | "morph" | "jump" | "follow";
@@ -1748,18 +1855,17 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
       id: 0,
       ownerId: snap.activeId ?? "",
       identity: snap.props ? contentIdentity(snap.props) : "",
-      mode: "appear",
+      enter: { mode: "appear", shift: { x: 0, y: 0 }, pace: 1 },
       inPlace: false,
       jump: false,
-      axis: "x",
-      dir: 0,
       createdAt: snap.at,
       view: viewOf(snap.props, options),
-      exiting: false,
     },
   ]);
   const [prevSnap, setPrevSnap] = React.useState(snap);
   const [side, setSide] = React.useState<MorphTooltipSide>(resolved.side);
+  /** 箭头所在的一侧：换边时先淡出再换，晚于 side */
+  const [arrowSide, setArrowSide] = React.useState<MorphTooltipSide>(resolved.side);
 
   // 根据上一次渲染的快照推导内容层（React 文档中的「在渲染期间根据前一次的值调整状态」）
   if (snap !== prevSnap) {
@@ -1773,43 +1879,34 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
     ) {
       const switching = top.ownerId !== snap.activeId;
       const still = !options.morph || prefersReducedMotion();
-      const rapid = switching && snap.at - top.createdAt < RAPID_SWITCH_MS;
-      const mode: LayerMode = still || rapid ? "instant" : switching ? "switch" : "replace";
-      const vertical = side === "top" || side === "bottom";
-      const axis = vertical ? "x" : "y";
-      const dir = switching ? (vertical ? snap.dir.x : snap.dir.y) : 0;
-      // 交叉淡入时保留旧层退场（最多两层）；直接替换时旧层立即移除
-      const previous =
-        mode === "switch" || mode === "replace"
-          ? layers
-              .map((layer) =>
-                layer.exiting
-                  ? layer
-                  : {
-                      ...layer,
-                      view: viewOf(prevSnap.props, options),
-                      exiting: true,
-                      exitMode: mode,
-                      exitAxis: axis as "x" | "y",
-                      exitDir: dir,
-                    },
-              )
-              .slice(-2)
-          : [];
+      const mode: LayerMode = still ? "instant" : switching ? "switch" : "replace";
+      const pace = paceOf(snap.at - top.createdAt);
+      const transition: LayerTransition = {
+        mode,
+        pace,
+        shift: mode === "switch" ? contentShift(snap.dir, pace) : { x: 0, y: 0 },
+      };
+      // 交叉淡入时保留旧层退场；直接替换时旧层立即移除
+      const previous = still
+        ? []
+        : layers
+            .map((layer) =>
+              layer.exit
+                ? layer
+                : { ...layer, view: viewOf(prevSnap.props, options), exit: transition },
+            )
+            .slice(-MAX_EXITING_LAYERS);
       setLayers([
         ...previous,
         {
           id: top.id + 1,
           ownerId: snap.activeId,
           identity: contentIdentity(snap.props),
-          mode,
+          enter: transition,
           inPlace: !switching,
           jump: still,
-          axis,
-          dir,
           createdAt: snap.at,
           view: viewOf(snap.props, options),
-          exiting: false,
         },
       ]);
     }
@@ -1827,10 +1924,15 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
   const baseY = useMotionValue(0);
   const offsetX = useMotionValue(0);
   const offsetY = useMotionValue(0);
+  /** 锚点（见 MORPH_ANCHOR）离目标的距离，弹簧收回到 0；偏移 = 它 + 宽高变化带来的补偿 */
+  const glideX = useMotionValue(0);
+  const glideY = useMotionValue(0);
   const width = useMotionValue(0);
   const height = useMotionValue(0);
   const arrowX = useMotionValue(0);
   const arrowY = useMotionValue(0);
+  /** 箭头沿边离气泡中点的距离：以中点为准，宽高先行变化时箭头也不会偏到一边 */
+  const arrowLean = useMotionValue(0);
   const arrowRotate = useMotionValue(0);
   const arrowOpacity = useMotionValue(resolved.arrow ? 1 : 0);
   const opacity = useMotionValue(0);
@@ -1853,6 +1955,62 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
   const wasOpenRef = React.useRef(snap.open);
   const offscreenRef = React.useRef<string | null>(null);
   const onExitedRef = React.useRef(onExited);
+  const clipRef = React.useRef<HTMLDivElement>(null);
+  const arrowSideRef = React.useRef<MorphTooltipSide>(resolved.side);
+  /** 箭头正在旧的一侧淡出，还没换到新的一侧 */
+  const arrowSwappingRef = React.useRef(false);
+
+  const syncOffset = React.useCallback(() => {
+    const p = placementRef.current;
+    if (!p) return;
+    const [anchorX, anchorY] = MORPH_ANCHOR[p.side];
+    offsetX.set(glideX.get() + (targetsRef.current.w - width.get()) * anchorX);
+    offsetY.set(glideY.get() + (targetsRef.current.h - height.get()) * anchorY);
+  }, [glideX, glideY, height, offsetX, offsetY, width]);
+  React.useLayoutEffect(() => {
+    const stops = [glideX, glideY, width, height].map((value) => value.on("change", syncOffset));
+    return () => stops.forEach((stop) => stop());
+  }, [glideX, glideY, height, syncOffset, width]);
+
+  const syncArrow = React.useCallback(() => {
+    const vertical = arrowSideRef.current === "top" || arrowSideRef.current === "bottom";
+    const extent = (vertical ? width : height).get();
+    const center =
+      extent < ARROW_INSET * 2
+        ? extent / 2
+        : clamp(extent / 2 + arrowLean.get(), ARROW_INSET, extent - ARROW_INSET);
+    if (vertical) arrowX.set(center - ARROW_WIDTH / 2);
+    else arrowY.set(center - ARROW_BOX_HEIGHT / 2);
+  }, [arrowLean, arrowX, arrowY, height, width]);
+  React.useLayoutEffect(() => {
+    const stops = [arrowLean, width, height].map((value) => value.on("change", syncArrow));
+    return () => stops.forEach((stop) => stop());
+  }, [arrowLean, height, syncArrow, width]);
+
+  // 内容超出表面时边缘渐隐：宽度等于单侧的超出量（有上限），随表面逐帧变化
+  const updateEdgeFade = React.useCallback(() => {
+    const clip = clipRef.current;
+    if (!clip) return;
+    let overflowX = 0;
+    let overflowY = 0;
+    sizesRef.current.forEach((size) => {
+      overflowX = Math.max(overflowX, (size.w - width.get()) / 2);
+      overflowY = Math.max(overflowY, (size.h - height.get()) / 2);
+    });
+    const fadeX = Math.min(overflowX, EDGE_FADE_X);
+    const fadeY = Math.min(overflowY, EDGE_FADE_Y);
+    if (fadeX < 0.1 && fadeY < 0.1) {
+      clip.removeAttribute("data-fading");
+      return;
+    }
+    clip.style.setProperty("--qy-morph-tooltip-fade-x", `${fadeX.toFixed(2)}px`);
+    clip.style.setProperty("--qy-morph-tooltip-fade-y", `${fadeY.toFixed(2)}px`);
+    clip.setAttribute("data-fading", "");
+  }, [height, width]);
+  React.useLayoutEffect(() => {
+    const stops = [width, height].map((value) => value.on("change", updateEdgeFade));
+    return () => stops.forEach((stop) => stop());
+  }, [height, updateEdgeFade, width]);
 
   // 子组件的 layout effect 先于这里运行：子层测量 → 这里排布，都在绘制之前
   React.useLayoutEffect(() => {
@@ -1861,6 +2019,59 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
     topLayerRef.current = topLayer;
     onExitedRef.current = onExited;
   });
+
+  /** 箭头换到当前的一侧并直接就位（此时是隐藏的，或整个气泡直接到位） */
+  const seatArrow = React.useCallback(() => {
+    const p = placementRef.current;
+    if (!p) return;
+    arrowSwappingRef.current = false;
+    arrowSideRef.current = p.side;
+    setArrowSide(p.side);
+    arrowRotate.jump(ARROW_ROTATION[p.side]);
+    (p.side === "top" || p.side === "bottom" ? arrowY : arrowX).jump(0);
+    arrowLean.jump(arrowLeanOf(p, targetsRef.current));
+    syncArrow();
+  }, [arrowLean, arrowRotate, arrowX, arrowY, syncArrow]);
+
+  /** 箭头跟着表面滑动；换边时缩回气泡里淡出，再从新的一侧伸出来 */
+  const moveArrow = React.useCallback(
+    (p: Placement, spring: Spring) => {
+      const acrossOf = (s: MorphTooltipSide) => (s === "top" || s === "bottom" ? arrowY : arrowX);
+      const current = arrowSideRef.current;
+      if (current === p.side) {
+        animate(arrowLean, arrowLeanOf(p, targetsRef.current), spring);
+        if (arrowSwappingRef.current) {
+          // 还没换边就又回到原来的一侧：直接伸回来
+          arrowSwappingRef.current = false;
+          animate(acrossOf(current), 0, ARROW_FADE);
+          animate(arrowOpacity, resolvedRef.current.arrow ? 1 : 0, ARROW_FADE);
+        }
+        return;
+      }
+      const reveal = () => {
+        seatArrow();
+        if (!resolvedRef.current.arrow) return;
+        const across = acrossOf(arrowSideRef.current);
+        across.jump(ARROW_INWARD[arrowSideRef.current] * ARROW_TUCK);
+        animate(across, 0, ARROW_REVEAL);
+        animate(arrowOpacity, 1, ARROW_REVEAL);
+      };
+      if (arrowOpacity.get() < 0.02) {
+        arrowOpacity.jump(0);
+        reveal();
+        return;
+      }
+      arrowSwappingRef.current = true;
+      animate(acrossOf(current), ARROW_INWARD[current] * ARROW_TUCK, ARROW_HIDE);
+      animate(arrowOpacity, 0, {
+        ...ARROW_HIDE,
+        onComplete: () => {
+          if (arrowSwappingRef.current) reveal();
+        },
+      });
+    },
+    [arrowLean, arrowOpacity, arrowX, arrowY, seatArrow],
+  );
 
   const relayout = React.useCallback(
     (kind: RelayoutKind, rectArg?: DOMRect) => {
@@ -1889,56 +2100,57 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
       const sideChanged = !prev || prev.side !== p.side;
       if (sideChanged) setSide(p.side);
 
-      // 箭头：沿边的坐标与表面共用弹簧；换边时直接放到位（此时箭头是隐藏的）
-      const placeArrow = (mode: "jump" | "animate" | "follow", spring: Spring = MORPH_SPRING) => {
-        const vertical = p.side === "top" || p.side === "bottom";
-        const along = vertical ? arrowX : arrowY;
-        const across = vertical ? arrowY : arrowX;
-        const target = p.arrow - (vertical ? ARROW_WIDTH : ARROW_BOX_HEIGHT) / 2;
-        across.jump(0);
-        arrowRotate.jump(ARROW_ROTATION[p.side]);
-        if (mode === "jump") along.jump(target);
-        else if (mode === "animate" || along.isAnimating()) animate(along, target, spring);
-        else along.jump(target);
-      };
-
       const instant = kind === "appear" || kind === "jump" || !prev || prefersReducedMotion();
+      const arrowMoved = targets.arrow !== p.arrow;
+      // 换目标之前的可见位置与速度：形变从这里接着走
+      const visualX = baseX.get() + offsetX.get();
+      const visualY = baseY.get() + offsetY.get();
+      const [anchorX, anchorY] = MORPH_ANCHOR[p.side];
+      targetsRef.current = { w: size.w, h: size.h, arrow: p.arrow };
       if (instant) {
         baseX.jump(p.x);
         baseY.jump(p.y);
-        offsetX.jump(0);
-        offsetY.jump(0);
         width.jump(size.w);
         height.jump(size.h);
-        placeArrow("jump");
+        glideX.jump(0);
+        glideY.jump(0);
+        syncOffset();
+        arrowOpacity.jump(o.arrow ? 1 : 0);
+        seatArrow();
       } else if (kind === "morph" || sideChanged) {
-        // 形变（或滚动时翻转）：从当前位置与速度出发，用同一个弹簧滑到新目标；
-        // 上一段形变还没停又换目标（连续扫过）时用更紧的弹簧，气泡不会落后指针太多
-        const chained =
-          offsetX.isAnimating() ||
-          offsetY.isAnimating() ||
-          width.isAnimating() ||
-          height.isAnimating();
-        const spring: Spring = chained ? TRACK_SPRING : MORPH_SPRING;
-        rebase(baseX, offsetX, p.x, spring);
-        rebase(baseY, offsetY, p.y, spring);
-        if (targets.w !== size.w) animate(width, size.w, spring);
-        if (targets.h !== size.h) animate(height, size.h, spring);
-        if (sideChanged) {
-          // 换边：箭头先藏起来，气泡快到位时再在新的一侧淡入，不在滑动途中指向空白处
-          placeArrow("jump");
-          arrowOpacity.jump(0);
-          if (o.arrow) animate(arrowOpacity, 1, ARROW_REVEAL);
-        } else if (targets.arrow !== p.arrow) {
-          placeArrow("animate", spring);
-        }
+        // 形变（或滚动时翻转）：从当前位置与速度出发，滑到新目标。刚换过内容时用那次切换的节奏
+        const { enter, createdAt } = topLayerRef.current;
+        const pace = now() - createdAt < PACE_CALM_MS ? enter.pace : 1;
+        const travel = Math.max(
+          Math.abs(visualX - p.x),
+          Math.abs(visualY - p.y),
+          Math.abs(width.get() - size.w),
+          Math.abs(height.get() - size.h),
+        );
+        const spring = morphSpring(pace, travel);
+        const sizeSpring = { ...spring, visualDuration: spring.visualDuration * MORPH_SIZE_RATIO };
+        const velocityX = offsetX.getVelocity() + width.getVelocity() * anchorX;
+        const velocityY = offsetY.getVelocity() + height.getVelocity() * anchorY;
+        baseX.jump(p.x);
+        baseY.jump(p.y);
+        glideX.jump(visualX - p.x - (size.w - width.get()) * anchorX);
+        glideY.jump(visualY - p.y - (size.h - height.get()) * anchorY);
+        syncOffset();
+        animate(glideX, 0, { ...spring, velocity: velocityX });
+        animate(glideY, 0, { ...spring, velocity: velocityY });
+        animate(width, size.w, sizeSpring);
+        animate(height, size.h, sizeSpring);
+        moveArrow(p, spring);
       } else {
         // 跟随滚动 / 视口变化：基准直接设置，进行中的形变偏移不受影响
         baseX.jump(p.x);
         baseY.jump(p.y);
-        if (targets.arrow !== p.arrow) placeArrow("follow");
+        if (arrowMoved && arrowSideRef.current === p.side) {
+          const lean = arrowLeanOf(p, size);
+          if (arrowLean.isAnimating()) animate(arrowLean, lean, morphSpring(0));
+          else arrowLean.jump(lean);
+        }
       }
-      targetsRef.current = { w: size.w, h: size.h, arrow: p.arrow };
     },
     [
       scope,
@@ -1946,12 +2158,15 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
       baseY,
       offsetX,
       offsetY,
+      glideX,
+      glideY,
       width,
       height,
-      arrowX,
-      arrowY,
-      arrowRotate,
+      arrowLean,
       arrowOpacity,
+      moveArrow,
+      seatArrow,
+      syncOffset,
     ],
   );
 
@@ -2020,7 +2235,8 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
     for (const id of Array.from(sizesRef.current.keys())) {
       if (!layers.some((layer) => layer.id === id)) sizesRef.current.delete(id);
     }
-  }, [layers]);
+    updateEdgeFade();
+  }, [layers, updateEdgeFade]);
 
   // 箭头开关（在不同提示之间移动时）：淡入淡出。写在排布之前，换边的隐藏逻辑可以覆盖它
   const arrowEnabled = resolved.arrow;
@@ -2248,16 +2464,18 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
               className={cn("qy-morph-tooltip-surface", resolved.className)}
               style={{ width, height }}
             >
-              <div className="qy-morph-tooltip-clip">
+              <div ref={clipRef} className="qy-morph-tooltip-clip">
                 {layers.map((layer) => {
-                  const view = layer.exiting ? layer.view : liveView;
-                  const liveNode = !layer.exiting && !isTextContent(view.content);
+                  const view = layer.exit ? layer.view : liveView;
+                  const liveNode = !layer.exit && !isTextContent(view.content);
                   return (
                     <TooltipLayer
                       key={layer.id}
                       layer={layer}
                       view={view}
                       host={liveNode ? (scope.getRecord(layer.ownerId)?.host ?? null) : null}
+                      width={width}
+                      height={height}
                       onMeasure={handleMeasure}
                       onExitComplete={handleExitComplete}
                       onAnnounce={onAnnounce}
@@ -2268,6 +2486,7 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
               <motion.div
                 aria-hidden
                 data-slot="morph-tooltip-arrow"
+                data-side={arrowSide}
                 data-hidden={resolved.arrow ? undefined : ""}
                 className="qy-morph-tooltip-arrow"
                 style={{ x: arrowX, y: arrowY, rotate: arrowRotate, opacity: arrowOpacity }}
@@ -2349,7 +2568,7 @@ function MorphTooltipBubbleHost({ scope, options, container }: MorphTooltipBubbl
  * 范围内的所有 MorphTooltip 共享**一个**气泡：
  * - 只有第一次悬停需要等待 `delay`，之后在范围内移动立即显示
  * - 从一个元素移到另一个元素时，气泡作为共享元素滑过去并连续变形尺寸，内容按方向交叉淡入；
- *   连续快速扫过时文字直接替换，只有气泡在滑动
+ *   移动越快过渡越短、幅度越小，扫过时文字始终可读
  * - 气泡消失后 `skipDelayDuration` 内再次悬停也立即显示
  * - 为范围内的提示提供方向、对齐、配色、箭头、最大宽度、碰撞、可悬停、触屏等默认值
  * - 可嵌套：内层 Provider 开启新的独立范围；在应用外层包一层即全站一个气泡
