@@ -7,8 +7,10 @@ import {
   useMotionValue,
   useReducedMotion,
   useTransform,
+  type MotionStyle,
   type MotionValue,
 } from "motion/react";
+import { computeSmoothCorners } from "@qiuyedx/smooth-corners";
 import {
   Activity,
   AlarmClock,
@@ -70,6 +72,7 @@ import {
   type HoneycombViewLayout,
   type HoneycombViewMode,
 } from "@/components/qiuye-ui/honeycomb-view";
+import { SmoothCorners } from "@/components/qiuye-ui/smooth-corners";
 import { SegmentedControl } from "@/components/qiuye-ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
@@ -191,7 +194,10 @@ function AppIcon({ app, hidden = false }: { app: DemoApp; hidden?: boolean }) {
 const watchCode = `const [open, setOpen] = useState<DemoApp | null>(null);
 
 return (
-  <div className="relative h-[360px] w-[300px] overflow-hidden rounded-[60px] bg-black">
+  <SmoothCorners
+    radius={60}
+    className="relative h-[360px] w-[300px] overflow-hidden bg-black"
+  >
     <HoneycombView
       className="size-full"
       mode={mode}          // "free" | "vertical"
@@ -205,7 +211,7 @@ return (
       renderItem={(app) => <AppIcon app={app} />}
       onItemSelect={(app, index, element) => setOpen(app)}
     />
-  </div>
+  </SmoothCorners>
 );`;
 
 const canvasCode = `<HoneycombView
@@ -262,6 +268,10 @@ const COMPACT_CONFIG: WatchConfig = {
 /** 与组件内部一致：edgeWidth 默认为 0.65 × itemSize。 */
 const defaultEdgeWidth = (itemSize: number) => itemSize * 0.65;
 
+// 表壳、屏幕与应用浮层共用同一平滑强度，嵌套轮廓才能保持等距。
+const WATCH_SMOOTHING = 0.6;
+const SHELL_PADDING = 12;
+
 const mix = (from: number, to: number, t: number) => from + (to - from) * t;
 
 // 应用名称等非共享内容在进度 0.5–0.85 之间淡入（关闭时倒放，先于落地淡出）。
@@ -278,6 +288,7 @@ function smoothstep(edge0: number, edge1: number, x: number) {
 /**
  * 打开应用的浮层：同一个元素从图标长成应用。
  * - 形状：前段保持圆形（圆角 = 短边的一半），接近铺满时才收成屏幕圆角，读起来是「图标在长大」。
+ *   平滑强度按当前尺寸逐帧计算：圆形时没有延展空间、自然为 0，铺满时与屏幕的平滑圆角一致。
  * - 共享元素：图标字形在两种状态里都存在，作为同一个元素连续迁移——从图标正中（浮层宽度的 46%）
  *   移动并缩放到应用内容中的位置，不做淡出淡入。终点由应用内容里的隐形占位测量得到。
  * - 非共享内容：应用名称与提示只在应用状态存在，后段淡入、关闭时先淡出。
@@ -325,11 +336,23 @@ function LaunchOverlay({
   const top = useTransform(progress, (p) => box(p).top);
   const width = useTransform(progress, (p) => box(p).width);
   const height = useTransform(progress, (p) => box(p).height);
-  const borderRadius = useTransform(progress, (p) => {
-    if (reducedMotion) return radius;
+  const corners = (p: number) => {
     const { width: w, height: h } = box(p);
-    return mix(Math.min(w, h) / 2, radius, p * p);
-  });
+    const r = reducedMotion ? radius : mix(Math.min(w, h) / 2, radius, p * p);
+    return computeSmoothCorners(w, h, r, WATCH_SMOOTHING);
+  };
+  // 写入 .smooth-corners 的变量，不支持 corner-shape 的浏览器仍使用普通圆角 --sc-r。
+  const cornerVars = {
+    "--sc-r": useTransform(progress, (p) => `${corners(p).radius}px`),
+    "--sc-i": useTransform(
+      progress,
+      (p) => `${corners(p).compensatedRadius}px`,
+    ),
+    "--sc-s": useTransform(
+      progress,
+      (p) => `superellipse(${(corners(p).k ?? 1).toFixed(4)})`,
+    ),
+  } as MotionStyle;
   // 减少动态效果时不做位移与缩放，只在原地淡入淡出。
   const opacity = useTransform(progress, (p) => (reducedMotion ? p : 1));
 
@@ -360,14 +383,14 @@ function LaunchOverlay({
     <motion.button
       type="button"
       aria-label={`关闭 ${app.name}`}
-      className={`absolute cursor-pointer overflow-hidden text-white outline-none ${ICON_SHADE}`}
+      className={`smooth-corners absolute cursor-pointer overflow-hidden text-white outline-none ${ICON_SHADE}`}
       style={{
         ...iconBackground(app),
         left,
         top,
         width,
         height,
-        borderRadius,
+        ...cornerVars,
         opacity,
       }}
       onClick={onClose}
@@ -489,18 +512,24 @@ function WatchFrame({
   const zoomOpacity = useTransform(progress, (p) => 1 - smoothstep(0, 0.7, p));
 
   return (
-    <div
-      className="shrink-0 rounded-[72px] bg-gradient-to-b from-neutral-700 to-neutral-900 p-3 shadow-[0_30px_60px_-30px_rgb(0_0_0/0.6),inset_0_1px_0_rgb(255_255_255/0.15)] dark:from-neutral-800 dark:to-neutral-950"
-      style={{ borderRadius: radius + 12 }}
+    // 尺寸随视口与调试参数变化，observeSize 让大圆角在空间不足时自动降低平滑强度。
+    <SmoothCorners
+      observeSize
+      radius={radius + SHELL_PADDING}
+      smoothing={WATCH_SMOOTHING}
+      className="shrink-0 bg-gradient-to-b from-neutral-700 to-neutral-900 shadow-[0_30px_60px_-30px_rgb(0_0_0/0.6),inset_0_1px_0_rgb(255_255_255/0.15)] dark:from-neutral-800 dark:to-neutral-950"
+      style={{ padding: SHELL_PADDING }}
     >
-      <div
+      <SmoothCorners
         ref={screenRef}
+        observeSize
+        radius={radius}
+        smoothing={WATCH_SMOOTHING}
         className="relative overflow-hidden bg-black"
         // 窄屏时等比缩小表盘，图标数量随视口自适应。
         style={{
           width: `min(${width}px, ${maxScreenWidth})`,
           aspectRatio: `${width} / ${height}`,
-          borderRadius: radius,
         }}
       >
         <motion.div
@@ -559,8 +588,8 @@ function WatchFrame({
             onClose={close}
           />
         )}
-      </div>
-    </div>
+      </SmoothCorners>
+    </SmoothCorners>
   );
 }
 
