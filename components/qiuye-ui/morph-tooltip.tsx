@@ -702,24 +702,43 @@ function paceOf(interval: number) {
 }
 
 /**
- * 上一帧到现在过去的时间（秒）。换目标发生在两帧之间，动画值却还停在上一帧：
- * 弹簧从上一帧算起，连续扫过时才不会每换一次目标就停顿一帧。
+ * 临界阻尼、不回弹；停稳的阈值收紧到看不见的程度，收尾时不会有最后半个像素的跳动。
+ * 按视觉时长换算成物理参数：较新的 Motion 会忽略 visualDuration / duration 弹簧的初速度。
  */
-function sinceLastFrame() {
-  return clamp(now() - frameData.timestamp, 0, 32) / 1000;
-}
-
-/** 临界阻尼、不回弹；停稳的阈值收紧到看不见的程度，收尾时不会有最后半个像素的跳动 */
-function morphSpring(pace: number, travel = 0) {
+function morphSpring(pace: number, travel = 0, ratio = 1) {
   const extra = MORPH_TRAVEL_EXTRA * Math.min(1, travel / MORPH_TRAVEL_REACH) * pace;
+  const frequency = (2 * Math.PI) / ((mix(MORPH_DURATION, pace) + extra) * ratio * 1.2);
   return {
     type: "spring",
-    visualDuration: mix(MORPH_DURATION, pace) + extra,
-    bounce: 0,
-    delay: -sinceLastFrame(),
+    stiffness: frequency ** 2,
+    damping: 2 * frequency,
+    mass: 1,
     restDelta: 0.05,
     restSpeed: 1,
   } as const;
+}
+
+/** 形变的五个数值一起采样、一起换目标 */
+type MorphKey = "glideX" | "glideY" | "width" | "height" | "lean";
+const MORPH_KEYS: readonly MorphKey[] = ["glideX", "glideY", "width", "height", "lean"];
+type MorphValues = Record<MorphKey, number>;
+
+const zeroMorph = (): MorphValues => ({ glideX: 0, glideY: 0, width: 0, height: 0, lean: 0 });
+
+/**
+ * 每帧采样一次的数值与速度。不用 MotionValue.getVelocity()：快速扫过时一帧里会换好几次目标，
+ * 它会把换算坐标的跳变、以及不到 1ms 间隔里的取整误差当成速度，逐次放大，气泡会被甩飞。
+ */
+interface MorphSample {
+  at: number;
+  value: MorphValues;
+  velocity: MorphValues;
+}
+
+/** 数值停在上一帧，弹簧也从上一帧算起（秒）；在帧内换目标时数值停在再往前一帧 */
+function sinceSample(sample: MorphSample) {
+  const current = frameData.isProcessing ? frameData.timestamp : now();
+  return clamp(current - sample.at, 0, 32) / 1000;
 }
 
 type Spring = ReturnType<typeof morphSpring>;
@@ -1728,7 +1747,7 @@ function TooltipLayer({
     const fade = { duration: mix(CONTENT_OUT_DURATION, exit.pace), ease: CONTENT_OUT_EASE };
     animate(blur, mix(CONTENT_BLUR, exit.pace), fade);
     if (exit.mode === "switch") {
-      const spring = morphSpring(exit.pace);
+      const spring = { ...morphSpring(exit.pace), velocity: 0 };
       animate(slideX, -exit.shift.x, spring);
       animate(slideY, -exit.shift.y, spring);
     } else {
@@ -1934,6 +1953,15 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
   /** 箭头沿边离气泡中点的距离：以中点为准，宽高先行变化时箭头也不会偏到一边 */
   const arrowLean = useMotionValue(0);
   const arrowRotate = useMotionValue(0);
+  const morphValues = React.useMemo(
+    () => ({ glideX, glideY, width, height, lean: arrowLean }),
+    [arrowLean, glideX, glideY, height, width],
+  );
+  const sampleRef = React.useRef<MorphSample>({
+    at: 0,
+    value: zeroMorph(),
+    velocity: zeroMorph(),
+  });
   const arrowOpacity = useMotionValue(resolved.arrow ? 1 : 0);
   const opacity = useMotionValue(0);
   const scale = useMotionValue(APPEAR_SCALE);
@@ -1959,6 +1987,49 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
   const arrowSideRef = React.useRef<MorphTooltipSide>(resolved.side);
   /** 箭头正在旧的一侧淡出，还没换到新的一侧 */
   const arrowSwappingRef = React.useRef(false);
+
+  /** 直接到位：停下所有弹簧，清掉速度 */
+  const seatMorph = React.useCallback(
+    (key: MorphKey, value: number) => {
+      morphValues[key].jump(value);
+      sampleRef.current.value[key] = value;
+      sampleRef.current.velocity[key] = 0;
+    },
+    [morphValues],
+  );
+
+  /** 从 from（上一帧的数值，可能换算过坐标）带着采样的速度滑向 to */
+  const glideTo = React.useCallback(
+    (key: MorphKey, from: number, to: number, spring: Spring) => {
+      const sample = sampleRef.current;
+      // jump 停下旧弹簧，且不让它先推进到此刻：时间由下面的 delay 统一补上
+      morphValues[key].jump(from);
+      sample.value[key] = from;
+      const velocity = sample.velocity[key];
+      if (Math.abs(from - to) < 0.01 && Math.abs(velocity) < 1) {
+        seatMorph(key, to);
+        return;
+      }
+      animate(morphValues[key], to, { ...spring, velocity, delay: -sinceSample(sample) });
+    },
+    [morphValues, seatMorph],
+  );
+
+  React.useEffect(() => {
+    const read = () => {
+      const sample = sampleRef.current;
+      const elapsed = (frameData.timestamp - sample.at) / 1000;
+      if (elapsed <= 0) return;
+      for (const key of MORPH_KEYS) {
+        const value = morphValues[key].get();
+        sample.velocity[key] = (value - sample.value[key]) / elapsed;
+        sample.value[key] = value;
+      }
+      sample.at = frameData.timestamp;
+    };
+    frame.postRender(read, true);
+    return () => cancelFrame(read);
+  }, [morphValues]);
 
   const syncOffset = React.useCallback(() => {
     const p = placementRef.current;
@@ -2029,9 +2100,9 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
     setArrowSide(p.side);
     arrowRotate.jump(ARROW_ROTATION[p.side]);
     (p.side === "top" || p.side === "bottom" ? arrowY : arrowX).jump(0);
-    arrowLean.jump(arrowLeanOf(p, targetsRef.current));
+    seatMorph("lean", arrowLeanOf(p, targetsRef.current));
     syncArrow();
-  }, [arrowLean, arrowRotate, arrowX, arrowY, syncArrow]);
+  }, [arrowRotate, arrowX, arrowY, seatMorph, syncArrow]);
 
   /** 箭头跟着表面滑动；换边时缩回气泡里淡出，再从新的一侧伸出来 */
   const moveArrow = React.useCallback(
@@ -2039,7 +2110,7 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
       const acrossOf = (s: MorphTooltipSide) => (s === "top" || s === "bottom" ? arrowY : arrowX);
       const current = arrowSideRef.current;
       if (current === p.side) {
-        animate(arrowLean, arrowLeanOf(p, targetsRef.current), spring);
+        glideTo("lean", arrowLean.get(), arrowLeanOf(p, targetsRef.current), spring);
         if (arrowSwappingRef.current) {
           // 还没换边就又回到原来的一侧：直接伸回来
           arrowSwappingRef.current = false;
@@ -2070,7 +2141,7 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
         },
       });
     },
-    [arrowLean, arrowOpacity, arrowX, arrowY, seatArrow],
+    [arrowLean, arrowOpacity, arrowX, arrowY, glideTo, seatArrow],
   );
 
   const relayout = React.useCallback(
@@ -2110,10 +2181,10 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
       if (instant) {
         baseX.jump(p.x);
         baseY.jump(p.y);
-        width.jump(size.w);
-        height.jump(size.h);
-        glideX.jump(0);
-        glideY.jump(0);
+        seatMorph("width", size.w);
+        seatMorph("height", size.h);
+        seatMorph("glideX", 0);
+        seatMorph("glideY", 0);
         syncOffset();
         arrowOpacity.jump(o.arrow ? 1 : 0);
         seatArrow();
@@ -2128,18 +2199,21 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
           Math.abs(height.get() - size.h),
         );
         const spring = morphSpring(pace, travel);
-        const sizeSpring = { ...spring, visualDuration: spring.visualDuration * MORPH_SIZE_RATIO };
-        const velocityX = offsetX.getVelocity() + width.getVelocity() * anchorX;
-        const velocityY = offsetY.getVelocity() + height.getVelocity() * anchorY;
+        const sizeSpring = morphSpring(pace, travel, MORPH_SIZE_RATIO);
+        const fromW = width.get();
+        const fromH = height.get();
+        // 换边时锚点跟着换：速度也换算到新的锚点上
+        const [prevAnchorX, prevAnchorY] = MORPH_ANCHOR[prev.side];
+        const { velocity } = sampleRef.current;
+        velocity.glideX += velocity.width * (anchorX - prevAnchorX);
+        velocity.glideY += velocity.height * (anchorY - prevAnchorY);
         baseX.jump(p.x);
         baseY.jump(p.y);
-        glideX.jump(visualX - p.x - (size.w - width.get()) * anchorX);
-        glideY.jump(visualY - p.y - (size.h - height.get()) * anchorY);
+        glideTo("width", fromW, size.w, sizeSpring);
+        glideTo("height", fromH, size.h, sizeSpring);
+        glideTo("glideX", visualX - p.x - (size.w - fromW) * anchorX, 0, spring);
+        glideTo("glideY", visualY - p.y - (size.h - fromH) * anchorY, 0, spring);
         syncOffset();
-        animate(glideX, 0, { ...spring, velocity: velocityX });
-        animate(glideY, 0, { ...spring, velocity: velocityY });
-        animate(width, size.w, sizeSpring);
-        animate(height, size.h, sizeSpring);
         moveArrow(p, spring);
       } else {
         // 跟随滚动 / 视口变化：基准直接设置，进行中的形变偏移不受影响
@@ -2147,8 +2221,8 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
         baseY.jump(p.y);
         if (arrowMoved && arrowSideRef.current === p.side) {
           const lean = arrowLeanOf(p, size);
-          if (arrowLean.isAnimating()) animate(arrowLean, lean, morphSpring(0));
-          else arrowLean.jump(lean);
+          if (arrowLean.isAnimating()) glideTo("lean", arrowLean.get(), lean, morphSpring(0));
+          else seatMorph("lean", lean);
         }
       }
     },
@@ -2158,14 +2232,14 @@ function MorphTooltipBubble({ scope, snap, options, onExited, onAnnounce }: Morp
       baseY,
       offsetX,
       offsetY,
-      glideX,
-      glideY,
       width,
       height,
       arrowLean,
       arrowOpacity,
+      glideTo,
       moveArrow,
       seatArrow,
+      seatMorph,
       syncOffset,
     ],
   );

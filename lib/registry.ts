@@ -1260,7 +1260,7 @@ export const componentRegistry: ComponentRegistry = {
         ],
       },
     ],
-    version: "1.1.0",
+    version: "1.1.1",
     author: "QiuYeDx",
     tags: ["tooltip", "提示", "共享元素", "单例", "形变", "平滑圆角", "快捷键", "弹簧动画"],
     cliName: "morph-tooltip",
