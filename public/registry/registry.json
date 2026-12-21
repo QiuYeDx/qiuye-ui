@@ -298,6 +298,11 @@
           "target": "components/qiuye-ui/markdown-renderer/ChatMarkdownRenderer.tsx"
         },
         {
+          "path": "components/qiuye-ui/markdown-renderer/MarkdownPre.tsx",
+          "type": "registry:component",
+          "target": "components/qiuye-ui/markdown-renderer/MarkdownPre.tsx"
+        },
+        {
           "path": "components/qiuye-ui/markdown-renderer/MarkdownRendererCore.tsx",
           "type": "registry:component",
           "target": "components/qiuye-ui/markdown-renderer/MarkdownRendererCore.tsx"

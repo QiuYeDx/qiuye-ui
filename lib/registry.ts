@@ -4182,7 +4182,7 @@ export const componentRegistry: ComponentRegistry = {
         ],
       },
     ],
-    version: "1.0.1",
+    version: "1.0.2",
     author: "QiuYeDx",
     tags: [
       "markdown",

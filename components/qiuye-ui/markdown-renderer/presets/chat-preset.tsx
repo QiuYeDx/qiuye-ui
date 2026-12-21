@@ -17,6 +17,7 @@ import { parseWidgetFence } from "@/lib/markdown/parse-widget-fence";
 import { sanitizeUrl } from "@/lib/markdown/sanitize-url";
 import { isUrlAllowed, getSafeLinkProps } from "@/lib/markdown/link-policy";
 import { MarkdownWidgetRenderer } from "../MarkdownWidgetRenderer";
+import { MarkdownPre } from "../MarkdownPre";
 import { MarkdownTableContainer } from "../MarkdownTableContainer";
 import type {
   MarkdownPresetConfig,
@@ -130,7 +131,7 @@ function createChatComponents(ctx: MarkdownPresetComponentContext): Components {
       );
     },
 
-    pre: ({ children }) => <>{children}</>,
+    pre: ({ children }) => <MarkdownPre>{children}</MarkdownPre>,
 
     h1: ({ node, children, ...props }) => {
       const text = String(children);

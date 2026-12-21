@@ -13,8 +13,10 @@ import {
   TableHead,
   TableCell,
 } from "@/components/ui/table";
+import { getSafeLinkProps } from "@/lib/markdown/link-policy";
 import { parseCodeBlockMeta } from "@/lib/markdown/parse-code-block-meta";
 import { MermaidBlock } from "../blocks/MermaidBlock";
+import { MarkdownPre } from "../MarkdownPre";
 import { MarkdownTableContainer } from "../MarkdownTableContainer";
 import type {
   MarkdownPresetConfig,
@@ -32,6 +34,7 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
     codeBlock,
     widgetRegistry,
     widgetContext,
+    securityProfile,
     labels,
   } = ctx;
 
@@ -116,7 +119,7 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
       );
     },
 
-    pre: ({ children }) => <>{children}</>,
+    pre: ({ children }) => <MarkdownPre>{children}</MarkdownPre>,
 
     h1: ({ node, children, ...props }) => {
       const text = String(children);
@@ -181,8 +184,7 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
       <a
         href={href}
         className="text-primary hover:underline font-medium"
-        target="_blank"
-        rel="noopener noreferrer"
+        {...getSafeLinkProps(href, securityProfile)}
         {...props}
       >
         {children}
