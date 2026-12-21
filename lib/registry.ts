@@ -2976,9 +2976,9 @@ export const componentRegistry: ComponentRegistry = {
   [ComponentId.IMAGE_VIEWER]: {
     name: "Image Viewer",
     description:
-      "带灯箱预览的图片查看器，支持点击放大、滚轮/触控缩放、拖拽平移、平滑圆角、骨架屏加载过渡与悬浮放大动效。",
+      "带灯箱预览的图片查看器，支持滚轮/双指/双击缩放、带回弹的拖拽平移、下滑关闭、键盘操作、高清图、平滑圆角与骨架屏加载过渡。",
     category: "内容与媒体",
-    dependencies: ["motion", "lucide-react"],
+    dependencies: ["motion", "lucide-react", "radix-ui"],
     files: {
       component: "components/qiuye-ui/image-viewer.tsx",
       demo: "components/qiuye-ui/demos/image-viewer-demo.tsx",
@@ -2988,6 +2988,27 @@ export const componentRegistry: ComponentRegistry = {
         name: "src",
         type: "string | Blob",
         description: "图片地址或 Blob 对象",
+        required: false,
+      },
+      {
+        name: "lightboxSrc",
+        type: "string",
+        description:
+          "灯箱使用的高清图地址，打开后才加载，完成前先显示 src；传入后灯箱图片会占满可用空间",
+        required: false,
+      },
+      {
+        name: "aspectRatio",
+        type: "number | string",
+        description:
+          "图片宽高比（如 16 / 9），用于在加载前预留空间，避免页面跳动；不会裁切图片",
+        required: false,
+      },
+      {
+        name: "width / height",
+        type: "number | string",
+        description:
+          "作为 <img> 的宽高属性；同时传入时也用于在加载前预留空间",
         required: false,
       },
       {
@@ -3033,7 +3054,7 @@ export const componentRegistry: ComponentRegistry = {
       {
         name: "wrapperClassName",
         type: "string",
-        description: "外层包裹容器类名",
+        description: "外层包裹容器类名；组件自身不带外边距，需要间距时在这里设置",
         required: false,
       },
       {
@@ -3074,6 +3095,18 @@ export const componentRegistry: ComponentRegistry = {
         description: "是否启用灯箱预览",
         required: false,
         default: "true",
+      },
+      {
+        name: "open",
+        type: "boolean",
+        description: "灯箱是否打开（受控），图片加载完成后才会展开",
+        required: false,
+      },
+      {
+        name: "onOpenChange",
+        type: "(open: boolean) => void",
+        description: "灯箱打开或关闭时的回调",
+        required: false,
       },
       {
         name: "maxHeight",
@@ -3122,7 +3155,7 @@ export const componentRegistry: ComponentRegistry = {
         name: "labels",
         type: "Partial<ImageViewerLabels>",
         description:
-          "界面文案（用于国际化）：emptySource(alt)、loadError、lightbox(alt)；未传入的字段使用 DEFAULT_IMAGE_VIEWER_LABELS",
+          "界面文案（用于国际化）：emptySource(alt)、loadError、lightbox(alt)、open(alt)、close；未传入的字段使用 DEFAULT_IMAGE_VIEWER_LABELS",
         required: false,
       },
       {
@@ -3145,7 +3178,7 @@ export const componentRegistry: ComponentRegistry = {
         required: false,
       },
     ],
-    version: "1.2.0",
+    version: "1.3.0",
     author: "QiuYeDx",
     tags: [
       "image",

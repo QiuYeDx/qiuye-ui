@@ -227,7 +227,8 @@
       "author": "QiuYeDx <me@qiuyedx.com>",
       "dependencies": [
         "motion",
-        "lucide-react"
+        "lucide-react",
+        "radix-ui"
       ],
       "registryDependencies": [
         "@qiuye-ui/smooth-corners"
@@ -247,6 +248,11 @@
           "path": "hooks/use-prevent-scroll.ts",
           "type": "registry:hook",
           "target": "hooks/use-prevent-scroll.ts"
+        },
+        {
+          "path": "hooks/use-zoom-pan.ts",
+          "type": "registry:hook",
+          "target": "hooks/use-zoom-pan.ts"
         }
       ]
     },

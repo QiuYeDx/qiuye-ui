@@ -3,24 +3,28 @@
 import React, {
   useCallback,
   useEffect,
-  useId,
-  useMemo,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
 import {
   AnimatePresence,
-  LayoutGroup,
+  MotionConfig,
+  animate,
   motion,
   useMotionValue,
+  useMotionValueEvent,
+  usePresence,
+  useReducedMotion,
 } from "motion/react";
-import { animate } from "motion";
-import { ImageIcon } from "lucide-react";
+import { ImageIcon, X } from "lucide-react";
+import { Dialog } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { SmoothCorners } from "@/components/qiuye-ui/smooth-corners";
 import { usePreventScroll } from "@/hooks/use-prevent-scroll";
 import { useHoverSupport } from "@/hooks/use-hover-support";
+import { useZoomPan, type ZoomPanTransform } from "@/hooks/use-zoom-pan";
 
 const roundedClasses = {
   none: "rounded-none",
@@ -60,6 +64,8 @@ interface ImageSize {
 type BaseImageProps = Omit<
   React.ComponentPropsWithoutRef<"img">,
   | "src"
+  | "width"
+  | "height"
   | "onDrag"
   | "onDragStart"
   | "onDragEnd"
@@ -80,6 +86,20 @@ interface ImageViewerProps extends BaseImageProps {
    * - 未提供或为空字符串时显示占位符
    */
   src?: string | Blob;
+  /**
+   * 灯箱中使用的高清图地址。打开灯箱后才开始加载，加载完成前先显示 `src`；
+   * 传入后灯箱图片会放大到占满可用空间，不受 `src` 自身尺寸限制
+   */
+  lightboxSrc?: string;
+  /**
+   * 图片宽高比（如 `16 / 9` 或 `"16 / 9"`），用于在加载完成前预留空间，避免页面跳动。
+   * 不会裁切图片；已传入 `width` 与 `height` 时可省略
+   */
+  aspectRatio?: number | string;
+  /** 图片宽度，作为 `<img>` 的 `width` 属性；与 `height` 一起传入时用于预留空间 */
+  width?: number | string;
+  /** 图片高度，作为 `<img>` 的 `height` 属性；与 `width` 一起传入时用于预留空间 */
+  height?: number | string;
   /**
    * 缩略图的圆角大小
    * @default "lg"
@@ -128,6 +148,10 @@ interface ImageViewerProps extends BaseImageProps {
    * @default true
    */
   enableLightbox?: boolean;
+  /** 灯箱是否打开（受控）。图片加载完成后才会真正展开 */
+  open?: boolean;
+  /** 灯箱打开或关闭时的回调 */
+  onOpenChange?: (open: boolean) => void;
   /**
    * 非灯箱模式下图片的最大高度
    * - 传入 `number` 时单位为 px
@@ -175,6 +199,10 @@ export interface ImageViewerLabels {
   loadError: string;
   /** 灯箱对话框的无障碍标签，参数为图片的 `alt` */
   lightbox: (alt: string | undefined) => string;
+  /** 缩略图按钮的无障碍标签，参数为图片的 `alt` */
+  open: (alt: string | undefined) => string;
+  /** 灯箱关闭按钮 */
+  close: string;
 }
 
 /** ImageViewer 默认界面文案 */
@@ -182,18 +210,20 @@ export const DEFAULT_IMAGE_VIEWER_LABELS: ImageViewerLabels = {
   emptySource: (alt) => (alt ? `图片占位: ${alt}` : "图片链接为空"),
   loadError: "图片加载失败",
   lightbox: (alt) => (alt ? `查看图片：${alt}` : "查看图片"),
+  open: (alt) => (alt ? `查看大图：${alt}` : "查看大图"),
+  close: "关闭",
 };
 
 const DEFAULT_PADDING = 32;
-const MIN_LIGHTBOX_SCALE = 1;
 const MAX_LIGHTBOX_SCALE = 4;
-const TOUCH_MOVE_THRESHOLD = 4;
-const RESET_ANIMATION_DURATION = 0.25; // 灯箱关闭前图片的缩放位移复位的过渡时长
-const WHEEL_ZOOM_STEP = 0.2;
-const TRACKPAD_ZOOM_SENSITIVITY = 0.01;
-
-const clamp = (value: number, min: number, max: number) =>
-  Math.min(Math.max(value, min), max);
+const DOUBLE_TAP_SCALE = 2.5;
+/** 下滑关闭过程中，遮罩最多变淡的比例 */
+const DISMISS_OVERLAY_FADE = 0.7;
+const MORPH_TRANSITION: {
+  duration: number;
+  ease: [number, number, number, number];
+} = { duration: 0.45, ease: [0.4, 0, 0.1, 1] };
+const FADE_DURATION = 0.2;
 
 const formatSize = (value: number | string | undefined): string | undefined => {
   if (value === undefined) return undefined;
@@ -205,15 +235,16 @@ const canUseSmoothCorners = (rounded: RoundedSize) =>
 
 const getLightboxImageSize = (
   dimensions: ImageDimensions,
-  padding: number
+  padding: number,
+  allowUpscale: boolean
 ): ImageSize => {
   const maxWidth = Math.max(1, window.innerWidth - padding * 2);
   const maxHeight = Math.max(1, window.innerHeight - padding * 2);
-  const scale = Math.min(
-    1,
+  const fitScale = Math.min(
     maxWidth / dimensions.width,
     maxHeight / dimensions.height
   );
+  const scale = allowUpscale ? fitScale : Math.min(1, fitScale);
 
   return {
     width: Math.round(dimensions.width * scale),
@@ -221,32 +252,380 @@ const getLightboxImageSize = (
   };
 };
 
-const getTouchDistance = (touches: React.TouchList) => {
-  const dx = touches[0].clientX - touches[1].clientX;
-  const dy = touches[0].clientY - touches[1].clientY;
-  return Math.sqrt(dx * dx + dy * dy);
+/** 灯箱图片与缩略图重合时的状态 */
+interface ThumbnailMorph {
+  transform: ZoomPanTransform;
+  /** 缩略图被 object-cover 裁掉的部分，单位是灯箱图片自身的像素 */
+  insetX: number;
+  insetY: number;
+  /** 缩略图圆角换算到灯箱图片上的大小 */
+  radius: number;
+}
+
+const readRadius = (element: Element) =>
+  parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0;
+
+/** 计算灯箱图片移动到缩略图位置所需的变换；缩略图不可见时返回 null */
+const measureThumbnailMorph = (
+  thumbnail: HTMLElement | null,
+  size: ImageSize
+): ThumbnailMorph | null => {
+  const rect = thumbnail?.getBoundingClientRect();
+  if (!thumbnail || !rect || rect.width < 1 || rect.height < 1) return null;
+  const scale = Math.max(rect.width / size.width, rect.height / size.height);
+  return {
+    transform: {
+      x: rect.left + rect.width / 2 - window.innerWidth / 2,
+      y: rect.top + rect.height / 2 - window.innerHeight / 2,
+      scale,
+    },
+    insetX: Math.max(0, (size.width - rect.width / scale) / 2),
+    insetY: Math.max(0, (size.height - rect.height / scale) / 2),
+    radius: readRadius(thumbnail) / scale,
+  };
 };
 
-const getTouchMidpoint = (touches: React.TouchList) => ({
-  x: (touches[0].clientX + touches[1].clientX) / 2,
-  y: (touches[0].clientY + touches[1].clientY) / 2,
-});
+/** 空格键需要留给灯箱内的按钮，不能被滚动拦截吞掉 */
+const ignoreButtonTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement && target.closest("button") !== null;
+
+type ReserveVars = React.CSSProperties &
+  Partial<Record<"--image-viewer-width" | "--image-viewer-ratio", string>>;
+
+/**
+ * 加载完成前的占位尺寸。通过类名而不是行内样式给出，
+ * 这样用户在 `className` 中写的宽高会经由 tailwind-merge 覆盖占位尺寸
+ */
+const getReservedSize = (
+  aspectRatio: number | string | undefined,
+  width: number | string | undefined,
+  height: number | string | undefined
+): { className: string; style: ReserveVars } => {
+  const pixelWidth = Number(width);
+  const pixelHeight = Number(height);
+  const ratio =
+    aspectRatio ??
+    (pixelWidth > 0 && pixelHeight > 0
+      ? `${pixelWidth} / ${pixelHeight}`
+      : undefined);
+  return {
+    className: cn(
+      "w-[var(--image-viewer-width)]",
+      ratio === undefined
+        ? "aspect-video max-h-80"
+        : "aspect-[var(--image-viewer-ratio)]"
+    ),
+    style: {
+      "--image-viewer-width":
+        pixelWidth > 0 ? `${pixelWidth}px` : String(width ?? "100%"),
+      ...(ratio !== undefined && { "--image-viewer-ratio": String(ratio) }),
+    },
+  };
+};
+
+interface ImageLightboxProps {
+  src: string;
+  highResSrc?: string;
+  alt?: string;
+  title?: string;
+  thumbnailRef: React.RefObject<HTMLImageElement | null>;
+  dimensions: ImageDimensions;
+  padding: number;
+  roundedClassName: string;
+  smoothCornerRadius: number;
+  smoothCornerSmoothing: number;
+  smoothCornersDisabled: boolean;
+  imageClassName?: string;
+  overlayClassName?: string;
+  overlayBlur: boolean;
+  selectable: boolean;
+  labels: ImageViewerLabels;
+  onClose: () => void;
+}
+
+/** 灯箱内容。每次打开都重新挂载，缩放与位移状态随之归零 */
+function ImageLightbox({
+  src,
+  highResSrc,
+  alt,
+  title,
+  thumbnailRef,
+  dimensions,
+  padding,
+  roundedClassName,
+  smoothCornerRadius,
+  smoothCornerSmoothing,
+  smoothCornersDisabled,
+  imageClassName,
+  overlayClassName,
+  overlayBlur,
+  selectable,
+  labels,
+  onClose,
+}: ImageLightboxProps) {
+  const [isPresent, safeToRemove] = usePresence();
+  const reduceMotion = useReducedMotion() ?? false;
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const overlayOpacity = useMotionValue(0);
+  const [isZoomed, setIsZoomed] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [highResReady, setHighResReady] = useState(false);
+  const allowUpscale = Boolean(highResSrc);
+  const [size, setSize] = useState(() =>
+    getLightboxImageSize(dimensions, padding, allowUpscale)
+  );
+  // 入场从缩略图所在位置开始；减弱动态效果或缩略图不可见时改为淡入
+  const [initialMorph] = useState(() =>
+    reduceMotion ? null : measureThumbnailMorph(thumbnailRef.current, size)
+  );
+  const morphRef = useRef<ThumbnailMorph | null>(initialMorph);
+  // 1 表示与缩略图重合，0 表示灯箱中的正常状态
+  const morphProgress = useMotionValue(initialMorph ? 1 : 0);
+  const baseRadiusRef = useRef(0);
+
+  const { x, y, scale, dismissProgress, animateTo, handleKey } = useZoomPan({
+    surfaceRef,
+    contentRef: imageRef,
+    enabled: isPresent,
+    initialTransform: initialMorph?.transform,
+    maxScale: MAX_LIGHTBOX_SCALE,
+    doubleTapScale: DOUBLE_TAP_SCALE,
+    onTap: onClose,
+    onSwipeDismiss: onClose,
+  });
+
+  // 裁切与圆角随进度在缩略图和灯箱之间过渡，直接写样式以免逐帧渲染
+  const applyMorph = useCallback((progress: number) => {
+    const image = imageRef.current;
+    const morph = morphRef.current;
+    if (!image || !morph) return;
+    if (progress <= 0) {
+      image.style.removeProperty("border-radius");
+      image.style.removeProperty("clip-path");
+      return;
+    }
+    const base = baseRadiusRef.current;
+    const radius = base + (morph.radius - base) * progress;
+    image.style.borderRadius = `${radius}px`;
+    if (morph.insetX > 0.5 || morph.insetY > 0.5) {
+      image.style.clipPath = `inset(${morph.insetY * progress}px ${morph.insetX * progress}px round ${radius}px)`;
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (imageRef.current) baseRadiusRef.current = readRadius(imageRef.current);
+    applyMorph(morphProgress.get());
+  }, [applyMorph, morphProgress]);
+
+  useMotionValueEvent(morphProgress, "change", applyMorph);
+
+  // 退场途中父组件重新渲染会产生新的 safeToRemove，用 ref 读取以免动画重新开始
+  const latestRef = useRef({ size, safeToRemove });
+  useEffect(() => {
+    latestRef.current = { size, safeToRemove };
+  });
+
+  useEffect(() => {
+    setIsExpanded(true);
+  }, []);
+
+  // 入场与退场。退场从当前的缩放、位移直接回到缩略图，可以随时被重新打开打断
+  useEffect(() => {
+    if (isPresent) {
+      // 退场途中被重新打开时 Radix 不会再次自动聚焦
+      surfaceRef.current?.focus({ preventScroll: true });
+      void animateTo({ x: 0, y: 0, scale: 1 }, MORPH_TRANSITION);
+      const morphing = animate(morphProgress, 0, MORPH_TRANSITION);
+      return () => morphing.stop();
+    }
+
+    const morph = reduceMotion
+      ? null
+      : measureThumbnailMorph(thumbnailRef.current, latestRef.current.size);
+    // 没有可以返回的位置时，由图片自身的 exit 淡出并负责卸载
+    if (!morph) {
+      latestRef.current.safeToRemove?.();
+      return;
+    }
+    let cancelled = false;
+    morphRef.current = morph;
+    const morphing = animate(morphProgress, 1, MORPH_TRANSITION);
+    void animateTo(morph.transform, MORPH_TRANSITION).then(() => {
+      if (!cancelled) latestRef.current.safeToRemove?.();
+    });
+    return () => {
+      cancelled = true;
+      morphing.stop();
+    };
+  }, [
+    animateTo,
+    isPresent,
+    morphProgress,
+    reduceMotion,
+    thumbnailRef,
+  ]);
+
+  usePreventScroll({ enabled: isPresent, ignoreTarget: ignoreButtonTarget });
+
+  useEffect(() => {
+    const updateSize = () =>
+      setSize(getLightboxImageSize(dimensions, padding, allowUpscale));
+    updateSize();
+    window.addEventListener("resize", updateSize);
+    return () => window.removeEventListener("resize", updateSize);
+  }, [allowUpscale, dimensions, padding]);
+
+  // 高清图先在后台解码，完成后再替换，避免替换瞬间出现空白
+  useEffect(() => {
+    if (!highResSrc) return;
+    let cancelled = false;
+    const image = new Image();
+    image.src = highResSrc;
+    image
+      .decode()
+      .then(() => {
+        if (!cancelled) setHighResReady(true);
+      })
+      .catch(() => {
+        // 高清图加载失败时继续显示原图
+      });
+    return () => {
+      cancelled = true;
+      setHighResReady(false);
+    };
+  }, [highResSrc]);
+
+  useMotionValueEvent(scale, "change", (latest) => {
+    setIsZoomed(latest > 1.001);
+  });
+
+  useMotionValueEvent(dismissProgress, "change", (latest) => {
+    // 退场时遮罩由 exit 动画接管
+    if (isPresent) overlayOpacity.set(1 - latest * DISMISS_OVERLAY_FADE);
+  });
+
+  return (
+    <Dialog.Content
+      asChild
+      forceMount
+      aria-describedby={undefined}
+      onOpenAutoFocus={(event) => {
+        // 聚焦灯箱本身，不突出关闭按钮，按 Tab 仍会先到达它
+        event.preventDefault();
+        surfaceRef.current?.focus({ preventScroll: true });
+      }}
+      // 焦点由 ImageViewer 在关闭时立即交还给缩略图
+      onCloseAutoFocus={(event) => event.preventDefault()}
+      onKeyDown={(event) => {
+        if (handleKey(event)) event.preventDefault();
+      }}
+    >
+      <motion.div
+        ref={surfaceRef}
+        className={cn(
+          // Radix 弹窗会给 body 设置 pointer-events: none，这里需要显式恢复
+          "pointer-events-auto fixed inset-0 z-50 touch-none select-none overflow-hidden outline-none",
+          isZoomed
+            ? "cursor-grab data-dragging:cursor-grabbing"
+            : "cursor-zoom-out"
+        )}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <Dialog.Title className="sr-only">{labels.lightbox(alt)}</Dialog.Title>
+        <motion.div
+          aria-hidden
+          className={cn(
+            "absolute inset-0 bg-black/60 dark:bg-black/70",
+            overlayBlur && "backdrop-blur-sm",
+            overlayClassName
+          )}
+          style={{ opacity: overlayOpacity }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.4, ease: "easeOut" }}
+        />
+
+        <div className="absolute inset-0 flex items-center justify-center">
+          <motion.div
+            style={{ x, y, scale }}
+            initial={{ opacity: initialMorph ? 1 : 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: reduceMotion || !initialMorph ? 0 : 1 }}
+            transition={{ duration: FADE_DURATION }}
+          >
+            <SmoothCorners
+              asChild
+              radius={smoothCornerRadius}
+              smoothing={smoothCornerSmoothing}
+              disabled={smoothCornersDisabled}
+            >
+              <img
+                ref={imageRef}
+                src={highResSrc && highResReady ? highResSrc : src}
+                alt={alt || ""}
+                title={title}
+                width={size.width}
+                height={size.height}
+                draggable={selectable}
+                className={cn(
+                  "block max-w-none object-contain shadow-2xl",
+                  !selectable && "select-none",
+                  roundedClassName,
+                  imageClassName
+                )}
+                style={{
+                  // 与缩略图重合时不带阴影，避免首尾出现跳变
+                  boxShadow: isPresent && isExpanded ? undefined : "none",
+                  transition: "box-shadow 0.3s ease-out",
+                  ...(!selectable && { WebkitTouchCallout: "none" }),
+                }}
+                loading="eager"
+              />
+            </SmoothCorners>
+          </motion.div>
+        </div>
+
+        <motion.div
+          className="absolute top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))]"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: FADE_DURATION, ease: "easeOut" }}
+        >
+          <Dialog.Close
+            aria-label={labels.close}
+            className="flex size-10 cursor-pointer items-center justify-center rounded-full bg-black/45 text-white/90 outline-none transition-colors hover:bg-black/65 hover:text-white focus-visible:ring-2 focus-visible:ring-white/80"
+          >
+            <X aria-hidden className="size-5" />
+          </Dialog.Close>
+        </motion.div>
+      </motion.div>
+    </Dialog.Content>
+  );
+}
 
 /**
  * ImageViewer — 图片查看器组件
  *
  * 提供带灯箱（Lightbox）预览的图片展示，支持：
- * - 点击缩略图打开全屏灯箱，带 `layoutId` 过渡动画
- * - 灯箱内双指捏合缩放（移动端）、鼠标滚轮/触控板缩放（桌面端）
- * - 灯箱内单指/鼠标拖拽平移
+ * - 点击缩略图打开全屏灯箱，图片从缩略图位置展开，关闭时原路返回
+ * - 灯箱内滚轮、触控板捏合、双指捏合与双击缩放，放大后可拖动，越界回弹
+ * - 触屏下滑关闭；键盘 `+` / `-` / `0` / 方向键操作，`Esc` 关闭
  * - 缩略图悬浮缩放动效（可选）
  * - 图片加载骨架屏、加载失败占位符
  * - 支持 `string` URL 或 `Blob` 作为图片源
  *
+ * 组件自身不带外边距，需要间距时通过 `wrapperClassName` 设置。
+ *
  * @example
  * ```tsx
- * // 基本用法
- * <ImageViewer src="/photo.jpg" alt="示例图片" />
+ * // 基本用法：提供宽高（或 aspectRatio），加载时不会引起页面跳动
+ * <ImageViewer src="/photo.jpg" alt="示例图片" width={1200} height={800} />
+ *
+ * // 缩略图与高清图分离
+ * <ImageViewer src="/photo-small.jpg" lightboxSrc="/photo.jpg" alt="示例图片" />
  *
  * // 禁用灯箱 + 限制最大尺寸
  * <ImageViewer src="/photo.jpg" enableLightbox={false} maxHeight={300} maxWidth="50%" />
@@ -264,8 +643,12 @@ const getTouchMidpoint = (touches: React.TouchList) => ({
  */
 export function ImageViewer({
   src,
+  lightboxSrc,
   alt,
   title,
+  aspectRatio,
+  width,
+  height,
   rounded = "lg",
   lightboxRounded,
   smoothCorners = false,
@@ -277,6 +660,8 @@ export function ImageViewer({
   overlayBlur = false,
   lightboxPadding = DEFAULT_PADDING,
   enableLightbox = true,
+  open: openProp,
+  onOpenChange,
   maxHeight,
   maxWidth,
   hoverScale,
@@ -285,6 +670,7 @@ export function ImageViewer({
   selectable = false,
   labels: labelsProp,
   loading = "lazy",
+  style,
   onLoad,
   onError,
   ...props
@@ -292,37 +678,17 @@ export function ImageViewer({
   const labels = { ...DEFAULT_IMAGE_VIEWER_LABELS, ...labelsProp };
   const [imageError, setImageError] = useState(false);
   const [imageLoading, setImageLoading] = useState(true);
-  const [isOpen, setIsOpen] = useState(false);
+  const [skeletonVisible, setSkeletonVisible] = useState(true);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [imageDimensions, setImageDimensions] =
     useState<ImageDimensions | null>(null);
-  const [lightboxImageSize, setLightboxImageSize] =
-    useState<ImageSize | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
-  const lightboxGestureRef = useRef<HTMLDivElement | null>(null);
-  // 灯箱图片的变换使用 MotionValue，避免高频触摸导致重渲染
-  const lightboxScale = useMotionValue(1);
-  const lightboxX = useMotionValue(0);
-  const lightboxY = useMotionValue(0);
-  const pinchStartDistanceRef = useRef(0);
-  const pinchStartScaleRef = useRef(1);
-  const lastTouchPointRef = useRef({ x: 0, y: 0 });
-  const lastMidpointRef = useRef({ x: 0, y: 0 });
-  const isPanningRef = useRef(false);
-  const isMouseDraggingRef = useRef(false);
-  const mouseDragStartRef = useRef({ x: 0, y: 0 });
-  const mousePositionStartRef = useRef({ x: 0, y: 0 });
-  // 关闭流程控制：复位动画期间锁定交互，避免二次触发
-  const isClosingRef = useRef(false);
-  const resetAnimationRef = useRef<null | (() => void)>(null);
-  const resetTimeoutRef = useRef<number | null>(null);
-  const suppressClickRef = useRef(false);
-  const id = useId();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  // 灯箱从打开到退场结束期间隐藏缩略图，画面中始终只有一张图
+  const [thumbnailHidden, setThumbnailHidden] = useState(false);
   const canHover = useHoverSupport();
-
-  const sharedLayoutId = useMemo(() => `image-viewer-${id}`, [id]);
-  const groupId = useMemo(() => `image-viewer-group-${id}`, [id]);
 
   useEffect(() => {
     setMounted(true);
@@ -347,402 +713,54 @@ export function ImageViewer({
   const paddingValue = Math.max(16, lightboxPadding);
 
   useEffect(() => {
-    if (resolvedSrc) {
-      setImageLoading(true);
-      setImageError(false);
-      setImageDimensions(null);
-      setLightboxImageSize(null);
-    }
-  }, [resolvedSrc]);
-
-  useEffect(() => {
     if (!resolvedSrc) return;
+    setImageLoading(true);
+    setSkeletonVisible(true);
+    setImageError(false);
+    setImageDimensions(null);
+
+    // 图片可能在水合之前就已加载完成，此时不会再触发 onLoad / onError
     const image = imageRef.current;
-    if (!image) return;
-    if (image.complete) {
-      if (image.naturalWidth === 0) {
-        setImageError(true);
-      } else {
-        setImageDimensions({
-          src: resolvedSrc,
-          width: image.naturalWidth,
-          height: image.naturalHeight,
-        });
-      }
-      setImageLoading(false);
+    if (!image?.complete) return;
+    setImageLoading(false);
+    if (image.naturalWidth === 0) {
+      setImageError(true);
+    } else {
+      setImageDimensions({
+        src: resolvedSrc,
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+      });
     }
   }, [resolvedSrc]);
 
-  // 组件卸载时清理复位动画与定时器
-  useEffect(() => {
-    return () => {
-      if (resetAnimationRef.current) {
-        resetAnimationRef.current();
-        resetAnimationRef.current = null;
-      }
-      if (resetTimeoutRef.current !== null) {
-        window.clearTimeout(resetTimeoutRef.current);
-        resetTimeoutRef.current = null;
-      }
-    };
-  }, []);
+  const canPreview =
+    enableLightbox && !imageError && currentImageDimensions !== null;
+  const isOpen = (openProp ?? uncontrolledOpen) && canPreview;
 
-  // 关闭时先平滑复位，再触发 layoutId 过渡，避免缩放状态影响动画
-  const closeLightbox = useCallback(() => {
-    if (!isOpen || isClosingRef.current) return;
-    const hasTransform =
-      Math.abs(lightboxScale.get() - MIN_LIGHTBOX_SCALE) > 0.01 ||
-      Math.abs(lightboxX.get()) > 0.5 ||
-      Math.abs(lightboxY.get()) > 0.5;
-
-    isPanningRef.current = false;
-    pinchStartDistanceRef.current = 0;
-    suppressClickRef.current = false;
-
-    if (hasTransform) {
-      isClosingRef.current = true;
-      suppressClickRef.current = true;
-
-      if (resetAnimationRef.current) {
-        resetAnimationRef.current();
-        resetAnimationRef.current = null;
-      }
-      if (resetTimeoutRef.current !== null) {
-        window.clearTimeout(resetTimeoutRef.current);
-        resetTimeoutRef.current = null;
-      }
-
-      const controls = [
-        animate(lightboxScale, MIN_LIGHTBOX_SCALE, {
-          duration: RESET_ANIMATION_DURATION,
-          // ease: "easeOut",
-          type: "spring",
-          bounce: 0,
-        }),
-        animate(lightboxX, 0, {
-          duration: RESET_ANIMATION_DURATION,
-          // ease: "easeOut",
-          type: "spring",
-          bounce: 0,
-        }),
-        animate(lightboxY, 0, {
-          duration: RESET_ANIMATION_DURATION,
-          // ease: "easeOut",
-          type: "spring",
-          bounce: 0,
-        }),
-      ];
-
-      resetAnimationRef.current = () => {
-        controls.forEach((control) => control.stop());
-      };
-
-      // 动画结束后再关闭灯箱
-      resetTimeoutRef.current = window.setTimeout(() => {
-        lightboxScale.set(MIN_LIGHTBOX_SCALE);
-        lightboxX.set(0);
-        lightboxY.set(0);
-        resetTimeoutRef.current = null;
-        resetAnimationRef.current = null;
-        isClosingRef.current = false;
-        suppressClickRef.current = false;
-        setIsOpen(false);
-      }, RESET_ANIMATION_DURATION * 1000);
-      return;
-    }
-
-    lightboxScale.set(MIN_LIGHTBOX_SCALE);
-    lightboxX.set(0);
-    lightboxY.set(0);
-    setIsOpen(false);
-  }, [isOpen, lightboxScale, lightboxX, lightboxY]);
-
-  usePreventScroll({
-    enabled: isOpen,
-    onKeyDown: (event) => {
-      if (event.key === "Escape") {
-        closeLightbox();
-      }
+  const setOpen = useCallback(
+    (next: boolean) => {
+      if (openProp === undefined) setUncontrolledOpen(next);
+      onOpenChange?.(next);
     },
-  });
+    [onOpenChange, openProp]
+  );
+  const closeLightbox = useCallback(() => setOpen(false), [setOpen]);
 
+  // 关闭后立即交还焦点，不等退场动画结束
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (!enableLightbox && isOpen) {
-      closeLightbox();
+    if (isOpen) setThumbnailHidden(true);
+    if (wasOpenRef.current && !isOpen) {
+      triggerRef.current?.focus({ preventScroll: true });
     }
-  }, [closeLightbox, enableLightbox, isOpen]);
-
-  useEffect(() => {
-    if (!isOpen || !currentImageDimensions) return;
-
-    const updateLightboxImageSize = () => {
-      setLightboxImageSize(
-        getLightboxImageSize(currentImageDimensions, paddingValue)
-      );
-    };
-
-    updateLightboxImageSize();
-    window.addEventListener("resize", updateLightboxImageSize);
-    return () => {
-      window.removeEventListener("resize", updateLightboxImageSize);
-    };
-  }, [currentImageDimensions, isOpen, paddingValue]);
-
-  // 打开时重置状态，防止复位动画残留
-  useEffect(() => {
-    if (!isOpen) return;
-    if (resetAnimationRef.current) {
-      resetAnimationRef.current();
-      resetAnimationRef.current = null;
-    }
-    if (resetTimeoutRef.current !== null) {
-      window.clearTimeout(resetTimeoutRef.current);
-      resetTimeoutRef.current = null;
-    }
-    lightboxScale.set(1);
-    lightboxX.set(0);
-    lightboxY.set(0);
-    isPanningRef.current = false;
-    isMouseDraggingRef.current = false;
-    suppressClickRef.current = false;
-    isClosingRef.current = false;
-  }, [isOpen, lightboxScale, lightboxX, lightboxY]);
-
-  // 避免 Safari 手势缩放影响页面级别缩放
-  useEffect(() => {
-    if (!isOpen) return;
-    const preventGesture = (event: Event) => {
-      if (event.cancelable) {
-        event.preventDefault();
-      }
-    };
-
-    document.addEventListener("gesturestart", preventGesture);
-    document.addEventListener("gesturechange", preventGesture);
-    document.addEventListener("gestureend", preventGesture);
-
-    return () => {
-      document.removeEventListener("gesturestart", preventGesture);
-      document.removeEventListener("gesturechange", preventGesture);
-      document.removeEventListener("gestureend", preventGesture);
-    };
+    wasOpenRef.current = isOpen;
   }, [isOpen]);
-
-  // 触摸手势：单指平移，双指捏合缩放
-  const handleLightboxTouchStart = (event: React.TouchEvent) => {
-    if (isClosingRef.current) return;
-    if (event.touches.length === 1) {
-      const touch = event.touches[0];
-      lastTouchPointRef.current = { x: touch.clientX, y: touch.clientY };
-      isPanningRef.current = lightboxScale.get() > MIN_LIGHTBOX_SCALE;
-      suppressClickRef.current = false;
-    } else if (event.touches.length === 2) {
-      pinchStartDistanceRef.current = getTouchDistance(event.touches);
-      pinchStartScaleRef.current = lightboxScale.get();
-      lastMidpointRef.current = getTouchMidpoint(event.touches);
-      isPanningRef.current = false;
-      suppressClickRef.current = true;
-      event.preventDefault();
-    }
-  };
-
-  const handleLightboxTouchMove = (event: React.TouchEvent) => {
-    if (isClosingRef.current) return;
-    if (event.touches.length === 1 && isPanningRef.current) {
-      const touch = event.touches[0];
-      const deltaX = touch.clientX - lastTouchPointRef.current.x;
-      const deltaY = touch.clientY - lastTouchPointRef.current.y;
-
-      if (
-        Math.abs(deltaX) > TOUCH_MOVE_THRESHOLD ||
-        Math.abs(deltaY) > TOUCH_MOVE_THRESHOLD
-      ) {
-        suppressClickRef.current = true;
-      }
-
-      lightboxX.set(lightboxX.get() + deltaX);
-      lightboxY.set(lightboxY.get() + deltaY);
-      lastTouchPointRef.current = { x: touch.clientX, y: touch.clientY };
-      event.preventDefault();
-      return;
-    }
-
-    if (event.touches.length === 2) {
-      const distance = getTouchDistance(event.touches);
-      if (pinchStartDistanceRef.current === 0) return;
-
-      const nextScale = clamp(
-        pinchStartScaleRef.current * (distance / pinchStartDistanceRef.current),
-        MIN_LIGHTBOX_SCALE,
-        MAX_LIGHTBOX_SCALE
-      );
-
-      const rect = lightboxGestureRef.current?.getBoundingClientRect();
-      const midpoint = getTouchMidpoint(event.touches);
-      const currentScale = lightboxScale.get() || MIN_LIGHTBOX_SCALE;
-      const scaleFactor = nextScale / currentScale;
-      const deltaMidX = midpoint.x - lastMidpointRef.current.x;
-      const deltaMidY = midpoint.y - lastMidpointRef.current.y;
-
-      if (rect) {
-        const offsetX = midpoint.x - rect.left;
-        const offsetY = midpoint.y - rect.top;
-        const currentX = lightboxX.get();
-        const currentY = lightboxY.get();
-
-        lightboxX.set(currentX + deltaMidX + offsetX * (1 - scaleFactor));
-        lightboxY.set(currentY + deltaMidY + offsetY * (1 - scaleFactor));
-      }
-
-      lightboxScale.set(nextScale);
-      lastMidpointRef.current = midpoint;
-      suppressClickRef.current = true;
-      event.preventDefault();
-    }
-  };
-
-  const handleLightboxTouchEnd = (event: React.TouchEvent) => {
-    if (isClosingRef.current) return;
-    if (event.touches.length === 0) {
-      isPanningRef.current = false;
-      pinchStartDistanceRef.current = 0;
-      if (lightboxScale.get() <= MIN_LIGHTBOX_SCALE + 0.01) {
-        lightboxScale.set(MIN_LIGHTBOX_SCALE);
-        lightboxX.set(0);
-        lightboxY.set(0);
-      }
-      return;
-    }
-
-    if (event.touches.length === 1) {
-      const touch = event.touches[0];
-      lastTouchPointRef.current = { x: touch.clientX, y: touch.clientY };
-      isPanningRef.current = lightboxScale.get() > MIN_LIGHTBOX_SCALE;
-    }
-  };
-
-  // 鼠标拖拽移动（仅在缩放后允许）
-  const handleLightboxMouseDown = useCallback(
-    (event: React.MouseEvent) => {
-      if (isClosingRef.current) return;
-      if (event.button !== 0) return;
-      if (lightboxScale.get() <= MIN_LIGHTBOX_SCALE + 0.001) return;
-
-      isMouseDraggingRef.current = true;
-      mouseDragStartRef.current = { x: event.clientX, y: event.clientY };
-      mousePositionStartRef.current = {
-        x: lightboxX.get(),
-        y: lightboxY.get(),
-      };
-      suppressClickRef.current = false;
-      event.preventDefault();
-    },
-    [lightboxScale, lightboxX, lightboxY]
-  );
-
-  // 桌面端滚轮/触控板缩放
-  const handleLightboxWheel = useCallback(
-    (event: React.WheelEvent) => {
-      if (isClosingRef.current) return;
-      event.preventDefault();
-
-      const currentScale = lightboxScale.get();
-      let nextScale = currentScale;
-
-      if (event.ctrlKey) {
-        // 触控板 pinch-to-zoom（带 ctrlKey）
-        const zoomFactor = 1 - event.deltaY * TRACKPAD_ZOOM_SENSITIVITY;
-        nextScale = clamp(
-          currentScale * zoomFactor,
-          MIN_LIGHTBOX_SCALE,
-          MAX_LIGHTBOX_SCALE
-        );
-      } else {
-        // 鼠标滚轮缩放
-        const delta = event.deltaY > 0 ? -WHEEL_ZOOM_STEP : WHEEL_ZOOM_STEP;
-        nextScale = clamp(
-          currentScale + delta,
-          MIN_LIGHTBOX_SCALE,
-          MAX_LIGHTBOX_SCALE
-        );
-      }
-
-      if (Math.abs(nextScale - currentScale) < 0.0001) return;
-
-      if (nextScale <= MIN_LIGHTBOX_SCALE + 0.001) {
-        lightboxScale.set(MIN_LIGHTBOX_SCALE);
-        lightboxX.set(0);
-        lightboxY.set(0);
-        suppressClickRef.current = true;
-        return;
-      }
-
-      const rect = lightboxGestureRef.current?.getBoundingClientRect();
-      if (rect) {
-        const offsetX = event.clientX - rect.left;
-        const offsetY = event.clientY - rect.top;
-        const scaleFactor = nextScale / currentScale;
-        const currentX = lightboxX.get();
-        const currentY = lightboxY.get();
-
-        lightboxX.set(currentX + offsetX * (1 - scaleFactor));
-        lightboxY.set(currentY + offsetY * (1 - scaleFactor));
-      }
-
-      lightboxScale.set(nextScale);
-      suppressClickRef.current = true;
-    },
-    [lightboxScale, lightboxX, lightboxY]
-  );
-
-  // 监听全局鼠标移动/释放，保证拖拽不中断
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleMouseMove = (event: MouseEvent) => {
-      if (isClosingRef.current) return;
-      if (!isMouseDraggingRef.current) return;
-
-      const deltaX = event.clientX - mouseDragStartRef.current.x;
-      const deltaY = event.clientY - mouseDragStartRef.current.y;
-
-      if (
-        Math.abs(deltaX) > TOUCH_MOVE_THRESHOLD ||
-        Math.abs(deltaY) > TOUCH_MOVE_THRESHOLD
-      ) {
-        suppressClickRef.current = true;
-      }
-
-      lightboxX.set(mousePositionStartRef.current.x + deltaX);
-      lightboxY.set(mousePositionStartRef.current.y + deltaY);
-    };
-
-    const handleMouseUp = () => {
-      if (!isMouseDraggingRef.current) return;
-      isMouseDraggingRef.current = false;
-    };
-
-    window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
-
-    return () => {
-      window.removeEventListener("mousemove", handleMouseMove);
-      window.removeEventListener("mouseup", handleMouseUp);
-    };
-  }, [isOpen, lightboxX, lightboxY]);
-
-  const handleLightboxClick = (event: React.MouseEvent) => {
-    event.stopPropagation();
-    if (suppressClickRef.current) {
-      suppressClickRef.current = false;
-      return;
-    }
-    closeLightbox();
-  };
 
   const shouldSmoothInlineCorners =
     smoothCorners && canUseSmoothCorners(rounded);
   const inlineSmoothCornerRadius = smoothCornerRadii[rounded];
+  const inlineRoundedClass = roundedClasses[rounded];
 
   if (!hasSource) {
     return (
@@ -754,8 +772,8 @@ export function ImageViewer({
       >
         <span
           className={cn(
-            "inline-block my-4 w-full border border-dashed border-muted-foreground/30 bg-muted/20 p-4 text-center text-sm text-muted-foreground",
-            roundedClasses[rounded],
+            "inline-block w-full border border-dashed border-muted-foreground/30 bg-muted/20 p-4 text-center text-sm text-muted-foreground",
+            inlineRoundedClass,
             wrapperClassName
           )}
         >
@@ -765,7 +783,7 @@ export function ImageViewer({
     );
   }
 
-  if (!resolvedSrc) {
+  if (imageError && resolvedSrc) {
     return (
       <SmoothCorners
         asChild
@@ -775,42 +793,21 @@ export function ImageViewer({
       >
         <span
           className={cn(
-            "inline-block my-6 w-full overflow-hidden",
-            roundedClasses[rounded],
+            "inline-flex w-full flex-col items-center justify-center border border-muted-foreground/20 bg-muted/10 p-8 text-center",
+            inlineRoundedClass,
             wrapperClassName
           )}
         >
-          <span className="flex h-48 w-full items-center justify-center bg-muted/20">
-            <ImageIcon className="h-8 w-8 text-muted-foreground/30" />
-          </span>
-        </span>
-      </SmoothCorners>
-    );
-  }
-
-  if (imageError) {
-    return (
-      <SmoothCorners
-        asChild
-        radius={inlineSmoothCornerRadius}
-        smoothing={smoothCornerSmoothing}
-        disabled={!shouldSmoothInlineCorners}
-      >
-        <span
-          className={cn(
-            "inline-flex w-full flex-col items-center justify-center my-6 p-8 border border-muted-foreground/20 bg-muted/10 text-center",
-            roundedClasses[rounded],
-            wrapperClassName
-          )}
-        >
-          <ImageIcon className="h-12 w-12 text-muted-foreground/40 mb-3" />
-          <span className="text-sm font-medium text-muted-foreground/70 mb-1 block">
+          <ImageIcon className="mb-3 h-12 w-12 text-muted-foreground/40" />
+          <span className="mb-1 block text-sm font-medium text-muted-foreground/70">
             {labels.loadError}
           </span>
           {alt && (
-            <span className="text-xs text-muted-foreground/50 block">{alt}</span>
+            <span className="block text-xs text-muted-foreground/50">
+              {alt}
+            </span>
           )}
-          <span className="text-xs text-muted-foreground/40 mt-2 font-mono break-all max-w-full block">
+          <span className="mt-2 block max-w-full font-mono text-xs break-all text-muted-foreground/40">
             {resolvedSrc}
           </span>
         </span>
@@ -818,242 +815,228 @@ export function ImageViewer({
     );
   }
 
-  const inlineRoundedClass = roundedClasses[rounded];
   const resolvedLightboxRounded = lightboxRounded ?? rounded;
-  const lightboxRoundedClass =
-    roundedClasses[resolvedLightboxRounded] ?? roundedClasses.lg;
-  const shouldSmoothLightboxCorners =
-    smoothCorners && canUseSmoothCorners(resolvedLightboxRounded);
-  const lightboxSmoothCornerRadius =
-    smoothCornerRadii[resolvedLightboxRounded];
-  const canPreview =
-    enableLightbox && !imageError && currentImageDimensions !== null;
-  const maxSizeStyle = {
-    width: `calc(100vw - ${paddingValue * 2}px)`,
-    height: `calc(100vh - ${paddingValue * 2}px)`,
+  const reserved = getReservedSize(aspectRatio, width, height);
+  const sizeStyle: React.CSSProperties = {
+    maxHeight: formatSize(maxHeight),
+    maxWidth: formatSize(maxWidth),
+    ...(style?.width !== undefined && { width: style.width }),
+    ...(style?.height !== undefined && { height: style.height }),
   };
 
-  return (
-    <LayoutGroup id={groupId}>
-      <span className={cn("inline-block my-6 w-full", wrapperClassName)}>
+  const frameClassName = cn(
+    "relative inline-block max-w-full text-left align-top",
+    // 占位尺寸使用百分比宽度，外层必须先占满可用宽度
+    imageLoading && "w-full",
+    inlineRoundedClass
+  );
+  const hoverMotion = {
+    whileHover:
+      canHover && hoverScale != null
+        ? {
+            scale: hoverScale,
+            transition: {
+              type: "spring" as const,
+              bounce: hoverBounce ?? 0.25,
+              duration: hoverDuration,
+            },
+          }
+        : undefined,
+    transition:
+      hoverScale != null
+        ? {
+            type: "spring" as const,
+            bounce: hoverBounce ?? 0.25,
+            duration: hoverDuration,
+          }
+        : undefined,
+  };
+
+  const inlineContent = (
+    <>
+      {skeletonVisible && (
         <SmoothCorners
           asChild
           radius={inlineSmoothCornerRadius}
           smoothing={smoothCornerSmoothing}
           disabled={!shouldSmoothInlineCorners}
         >
-          <motion.button
-            type="button"
-            className={cn(
-              "group relative inline-block max-w-full bg-transparent p-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-              inlineRoundedClass,
-              canPreview ? "cursor-zoom-in" : "cursor-default"
-            )}
-            whileHover={
-              canHover && hoverScale != null
-                ? {
-                  scale: hoverScale,
-                  transition: {
-                    type: "spring",
-                    bounce: hoverBounce ?? 0.25,
-                    duration: hoverDuration,
-                  },
-                }
-                : undefined
-            }
-            whileTap={
-              hoverScale != null
-                ? {
-                  scale: 0.97,
-                  transition: {
-                    type: "spring",
-                    bounce: 0,
-                    duration: hoverDuration * 0.5,
-                  },
-                }
-                : undefined
-            }
-            transition={
-              hoverScale != null
-                ? {
-                  type: "spring",
-                  bounce: hoverBounce ?? 0.25,
-                  duration: hoverDuration,
-                }
-                : undefined
-            }
-            onClick={() => {
-              if (!canPreview || !currentImageDimensions) return;
-              setLightboxImageSize(
-                getLightboxImageSize(currentImageDimensions, paddingValue)
-              );
-              setIsOpen(true);
+          <motion.span
+            aria-hidden
+            initial={false}
+            animate={{ opacity: imageLoading ? 1 : 0 }}
+            transition={{ duration: 0.4, ease: "easeOut" }}
+            onAnimationComplete={() => {
+              if (!imageLoading) setSkeletonVisible(false);
             }}
+            className={cn(
+              "block max-w-full",
+              imageLoading && reserved.className,
+              inlineRoundedClass,
+              className,
+              // 加载中与图片使用同一套尺寸；加载完成后贴合图片的实际大小
+              "pointer-events-none absolute top-0 left-0 z-1 overflow-hidden",
+              !imageLoading && "h-full w-full"
+            )}
+            style={
+              imageLoading ? { ...reserved.style, ...sizeStyle } : undefined
+            }
           >
-            <AnimatePresence>
-              {imageLoading && (
-                <SmoothCorners
-                  asChild
-                  radius={inlineSmoothCornerRadius}
-                  smoothing={smoothCornerSmoothing}
-                  disabled={!shouldSmoothInlineCorners}
-                >
-                  <motion.span
-                    key="image-skeleton"
-                    aria-hidden
-                    initial={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.4, ease: "easeOut" }}
-                    className={cn(
-                      "absolute inset-0 z-1 overflow-hidden",
-                      inlineRoundedClass
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        "h-full w-full bg-accent animate-pulse",
-                        inlineRoundedClass
-                      )}
-                    />
-                  </motion.span>
-                </SmoothCorners>
+            <span className="block h-full w-full animate-pulse bg-accent motion-reduce:animate-none" />
+          </motion.span>
+        </SmoothCorners>
+      )}
+      {resolvedSrc ? (
+        <SmoothCorners
+          asChild
+          radius={inlineSmoothCornerRadius}
+          smoothing={smoothCornerSmoothing}
+          disabled={!shouldSmoothInlineCorners}
+        >
+          <img
+            ref={imageRef}
+            src={resolvedSrc}
+            alt={alt || ""}
+            title={title}
+            width={width}
+            height={height}
+            draggable={selectable}
+            className={cn(
+              // 同时限制宽高时保持图片比例，不拉伸变形
+              "block h-auto max-w-full object-cover",
+              imageLoading && reserved.className,
+              !selectable && "select-none",
+              inlineRoundedClass,
+              className
+            )}
+            style={{
+              ...(imageLoading && reserved.style),
+              ...sizeStyle,
+              opacity: imageLoading || isOpen || thumbnailHidden ? 0 : 1,
+              filter: imageLoading ? "blur(6px)" : "none",
+              // 只用于加载完成时的淡入，灯箱开关时需要立即隐藏或显示
+              transition: skeletonVisible
+                ? "opacity 0.4s ease-out, filter 0.4s ease-out"
+                : undefined,
+              ...(!selectable && { WebkitTouchCallout: "none" }),
+              ...style,
+            }}
+            loading={loading}
+            onLoad={(event) => {
+              setImageDimensions({
+                src: resolvedSrc,
+                width: event.currentTarget.naturalWidth,
+                height: event.currentTarget.naturalHeight,
+              });
+              setImageLoading(false);
+              onLoad?.(event);
+            }}
+            onError={(event) => {
+              setImageError(true);
+              setImageLoading(false);
+              setImageDimensions(null);
+              onError?.(event);
+            }}
+            {...props}
+          />
+        </SmoothCorners>
+      ) : (
+        // Blob 地址生成之前的占位，尺寸与加载中的图片一致
+        <span
+          className={cn("block max-w-full", reserved.className, className)}
+          style={{ ...reserved.style, ...sizeStyle }}
+        />
+      )}
+    </>
+  );
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <span className={cn("inline-block w-full", wrapperClassName)}>
+        <SmoothCorners
+          asChild
+          radius={inlineSmoothCornerRadius}
+          smoothing={smoothCornerSmoothing}
+          disabled={!shouldSmoothInlineCorners}
+        >
+          {enableLightbox ? (
+            <motion.button
+              ref={triggerRef}
+              type="button"
+              aria-label={labels.open(alt)}
+              aria-haspopup="dialog"
+              aria-disabled={!canPreview || undefined}
+              className={cn(
+                "group bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                frameClassName,
+                canPreview ? "cursor-zoom-in" : "cursor-default"
               )}
-            </AnimatePresence>
-            <SmoothCorners
-              asChild
-              radius={inlineSmoothCornerRadius}
-              smoothing={smoothCornerSmoothing}
-              disabled={!shouldSmoothInlineCorners}
+              {...hoverMotion}
+              whileTap={
+                hoverScale != null
+                  ? {
+                      scale: 0.97,
+                      transition: {
+                        type: "spring",
+                        bounce: 0,
+                        duration: hoverDuration * 0.5,
+                      },
+                    }
+                  : undefined
+              }
+              onClick={() => {
+                if (canPreview) setOpen(true);
+              }}
             >
-              <motion.img
-                layoutId={sharedLayoutId}
-                ref={imageRef}
-                src={resolvedSrc}
-                alt={alt || ""}
-                title={title}
-                draggable={selectable}
-                className={cn(
-                  "block h-auto max-w-full",
-                  !selectable && "select-none",
-                  inlineRoundedClass,
-                  className
-                )}
-                style={{
-                  maxHeight: formatSize(maxHeight),
-                  maxWidth: formatSize(maxWidth),
-                  opacity: imageLoading ? 0 : 1,
-                  filter: imageLoading ? "blur(6px)" : "none",
-                  transition: "opacity 0.5s ease-out, filter 0.5s ease-out",
-                  ...(!selectable && { WebkitTouchCallout: "none" }),
-                }}
-                loading={loading}
-                onLoad={(event) => {
-                  setImageDimensions({
-                    src: resolvedSrc,
-                    width: event.currentTarget.naturalWidth,
-                    height: event.currentTarget.naturalHeight,
-                  });
-                  setImageLoading(false);
-                  onLoad?.(event);
-                }}
-                onError={(event) => {
-                  setImageError(true);
-                  setImageLoading(false);
-                  setImageDimensions(null);
-                  onError?.(event);
-                }}
-                {...props}
-              />
-            </SmoothCorners>
-          </motion.button>
+              {inlineContent}
+            </motion.button>
+          ) : (
+            <motion.span
+              className={cn("group", frameClassName)}
+              {...hoverMotion}
+            >
+              {inlineContent}
+            </motion.span>
+          )}
         </SmoothCorners>
       </span>
 
       {mounted &&
         createPortal(
-          <AnimatePresence>
-            {isOpen && (
-              <motion.div
-                className="fixed inset-0 z-50 flex items-center justify-center select-none"
-                role="dialog"
-                aria-modal="true"
-                aria-label={labels.lightbox(alt)}
-                transition={{ duration: 0.2, ease: "easeInOut" }}
-              >
-                <motion.div
-                  className={cn(
-                    "absolute inset-0 bg-black/60 dark:bg-black/70",
-                    overlayBlur && "backdrop-blur-sm",
-                    overlayClassName
-                  )}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.5, ease: "easeOut" }}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    closeLightbox();
-                  }}
+          // 使用 Radix Dialog 处理焦点范围与 Esc，嵌套在其他弹窗中时只关闭最上层
+          <Dialog.Root open={isOpen} onOpenChange={setOpen}>
+            <AnimatePresence onExitComplete={() => setThumbnailHidden(false)}>
+              {isOpen && resolvedSrc && currentImageDimensions && (
+                <ImageLightbox
+                  key="lightbox"
+                  src={resolvedSrc}
+                  highResSrc={lightboxSrc}
+                  alt={alt}
+                  title={title}
+                  thumbnailRef={imageRef}
+                  dimensions={currentImageDimensions}
+                  padding={paddingValue}
+                  roundedClassName={roundedClasses[resolvedLightboxRounded]}
+                  smoothCornerRadius={
+                    smoothCornerRadii[resolvedLightboxRounded]
+                  }
+                  smoothCornerSmoothing={smoothCornerSmoothing}
+                  smoothCornersDisabled={
+                    !smoothCorners ||
+                    !canUseSmoothCorners(resolvedLightboxRounded)
+                  }
+                  imageClassName={lightboxClassName}
+                  overlayClassName={overlayClassName}
+                  overlayBlur={overlayBlur}
+                  selectable={selectable}
+                  labels={labels}
+                  onClose={closeLightbox}
                 />
-
-                <motion.div
-                  className="relative z-10 flex items-center justify-center cursor-zoom-out"
-                  style={maxSizeStyle}
-                  onClick={handleLightboxClick}
-                >
-                  <motion.div
-                    ref={lightboxGestureRef}
-                    className="flex h-full w-full items-center justify-center"
-                    style={{
-                      x: lightboxX,
-                      y: lightboxY,
-                      scale: lightboxScale,
-                      transformOrigin: "0 0",
-                      touchAction: "none",
-                    }}
-                    onTouchStart={handleLightboxTouchStart}
-                    onTouchMove={handleLightboxTouchMove}
-                    onTouchEnd={handleLightboxTouchEnd}
-                    onTouchCancel={handleLightboxTouchEnd}
-                    onMouseDown={handleLightboxMouseDown}
-                    onWheel={handleLightboxWheel}
-                  >
-                    <SmoothCorners
-                      asChild
-                      radius={lightboxSmoothCornerRadius}
-                      smoothing={smoothCornerSmoothing}
-                      disabled={!shouldSmoothLightboxCorners}
-                    >
-                      <motion.img
-                        layoutId={sharedLayoutId}
-                        src={resolvedSrc}
-                        alt={alt || ""}
-                        title={title}
-                        width={lightboxImageSize?.width}
-                        height={lightboxImageSize?.height}
-                        draggable={selectable}
-                        className={cn(
-                          "max-h-full max-w-full object-contain shadow-2xl",
-                          !selectable && "select-none",
-                          lightboxRoundedClass,
-                          lightboxClassName
-                        )}
-                        style={
-                          !selectable
-                            ? { WebkitTouchCallout: "none" }
-                            : undefined
-                        }
-                        // 预先计算宽高，让重新请求中的图片节点也能被 Motion 正确测量
-                        loading="eager"
-                      />
-                    </SmoothCorners>
-                  </motion.div>
-                </motion.div>
-              </motion.div>
-            )}
-          </AnimatePresence>,
+              )}
+            </AnimatePresence>
+          </Dialog.Root>,
           document.body
         )}
-    </LayoutGroup>
+    </MotionConfig>
   );
 }

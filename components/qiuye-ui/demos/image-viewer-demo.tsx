@@ -20,6 +20,11 @@ const demoImages = {
     "https://images.unsplash.com/photo-1482192596544-9eb780fc7f66?auto=format&fit=crop&w=900&q=80",
 };
 
+const thumbnailSrc =
+  "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?auto=format&fit=crop&w=400&q=60";
+const originalSrc =
+  "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?auto=format&fit=crop&w=2400&q=80";
+
 const sourceCodes = {
   basic: `import { ImageViewer } from "@/components/qiuye-ui/image-viewer";
 
@@ -77,6 +82,7 @@ function LoadingDemo() {
         key={token}
         src={\`https://images.unsplash.com/photo-1506905925346-21bda4d32df4?auto=format&fit=crop&w=2400&q=80&_t=\${token}\`}
         alt="山脉日出"
+        aspectRatio={3 / 2}
         className="w-full"
       />
       <Button
@@ -113,6 +119,29 @@ function LoadingDemo() {
   hoverScale={1.05}
   hoverBounce={0.5}
 />`,
+  controlled: `import { useState } from "react";
+import { ImageViewer } from "@/components/qiuye-ui/image-viewer";
+import { Button } from "@/components/ui/button";
+
+function ControlledDemo() {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      {/* 缩略图用小图，打开灯箱后再加载高清图 */}
+      <ImageViewer
+        src="https://images.unsplash.com/photo-1506905925346-21bda4d32df4?auto=format&fit=crop&w=400&q=60"
+        lightboxSrc="https://images.unsplash.com/photo-1506905925346-21bda4d32df4?auto=format&fit=crop&w=2400&q=80"
+        alt="山脉日出"
+        open={open}
+        onOpenChange={setOpen}
+      />
+      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+        查看高清图
+      </Button>
+    </>
+  );
+}`,
   states: `import { ImageViewer } from "@/components/qiuye-ui/image-viewer";
 
 // 禁用灯箱
@@ -137,6 +166,7 @@ function LoadingTransitionDemo() {
           key={reloadToken}
           src={`https://images.unsplash.com/photo-1506905925346-21bda4d32df4?auto=format&fit=crop&w=2400&q=80&_t=${reloadToken}`}
           alt="山脉日出"
+          aspectRatio={3 / 2}
           className="w-full"
         />
       </div>
@@ -153,6 +183,27 @@ function LoadingTransitionDemo() {
   );
 }
 
+function ControlledDemo() {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className="flex flex-wrap items-center gap-6">
+      <ImageViewer
+        src={thumbnailSrc}
+        lightboxSrc={originalSrc}
+        alt="山脉日出（高清图）"
+        maxWidth={240}
+        wrapperClassName="w-60"
+        open={open}
+        onOpenChange={setOpen}
+      />
+      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+        查看高清图
+      </Button>
+    </div>
+  );
+}
+
 export function ImageViewerDemo() {
   return (
     <div className="space-y-8">
@@ -161,7 +212,9 @@ export function ImageViewerDemo() {
           <div className="flex items-start justify-between">
             <div className="space-y-1.5">
               <CardTitle>基础用法</CardTitle>
-              <CardDescription>点击图片进入灯箱查看</CardDescription>
+              <CardDescription>
+                点击图片进入灯箱，滚轮、双指或键盘 + / - 缩放，触屏可下滑关闭
+              </CardDescription>
             </div>
             <ViewSourceButton code={sourceCodes.basic} title="基础用法 - 源码" />
           </div>
@@ -184,7 +237,7 @@ export function ImageViewerDemo() {
             <div className="space-y-1.5">
               <CardTitle>加载过渡效果</CardTitle>
               <CardDescription>
-                图片加载时显示骨架屏动画，加载完成后平滑过渡入场
+                图片加载时显示骨架屏；提供 aspectRatio 或宽高后，加载前后页面不会跳动
               </CardDescription>
             </div>
             <ViewSourceButton
@@ -195,6 +248,7 @@ export function ImageViewerDemo() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap gap-2">
+            <Badge variant="secondary">aspectRatio</Badge>
             <Badge variant="secondary">骨架屏</Badge>
             <Badge variant="secondary">模糊入场</Badge>
           </div>
@@ -232,6 +286,31 @@ export function ImageViewerDemo() {
               className="w-full"
             />
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div className="flex items-start justify-between">
+            <div className="space-y-1.5">
+              <CardTitle>高清图与受控打开</CardTitle>
+              <CardDescription>
+                缩略图使用小图，打开灯箱后再加载高清图；也可以从组件外部打开
+              </CardDescription>
+            </div>
+            <ViewSourceButton
+              code={sourceCodes.controlled}
+              title="高清图与受控打开 - 源码"
+            />
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            <Badge variant="secondary">lightboxSrc</Badge>
+            <Badge variant="secondary">open</Badge>
+            <Badge variant="secondary">onOpenChange</Badge>
+          </div>
+          <ControlledDemo />
         </CardContent>
       </Card>
 
