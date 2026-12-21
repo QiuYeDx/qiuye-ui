@@ -3895,7 +3895,7 @@ export const componentRegistry: ComponentRegistry = {
         name: "phrases",
         type: "string | string[]",
         description:
-          "要打字的文案，传入字符串为单次打字，传入字符串数组为多文案轮播",
+          "要打字的文案，传入字符串为单次打字，传入字符串数组为多文案轮播（忽略空字符串）；内容变化时先删掉旧文案再打出新文案",
         required: true,
       },
       {
@@ -3973,11 +3973,11 @@ export const componentRegistry: ComponentRegistry = {
       {
         name: "textClassName",
         type: "string",
-        description: "文本裁剪容器的额外类名",
+        description: "文本的额外类名，可设置字号、字重等，宽度按该样式测量",
         required: false,
       },
     ],
-    version: "1.1.0",
+    version: "1.1.1",
     author: "QiuYeDx",
     tags: [
       "typewriter",

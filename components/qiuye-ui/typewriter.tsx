@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
-import { motion, useSpring } from "motion/react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { motion, useReducedMotion, useSpring } from "motion/react";
 import { cn } from "@/lib/utils";
 
 /* -------------------------------------------------------------------------- */
@@ -13,7 +13,9 @@ export interface TypewriterProps {
   /**
    * 要打字的文案
    * - 传入 `string`：单次打字
-   * - 传入 `string[]`：多文案轮播
+   * - 传入 `string[]`：多文案轮播，其中的空字符串会被忽略
+   *
+   * 内容变化时会先删掉正在显示的旧文案，再打出新文案；只改变数组引用不会重置
    */
   phrases: string | string[];
   /**
@@ -72,8 +74,44 @@ export interface TypewriterProps {
   springConfig?: { stiffness?: number; damping?: number };
   /** 最外层容器类名 */
   className?: string;
-  /** 文本裁剪容器的额外类名 */
+  /** 文本的额外类名，可设置字号、字重等，宽度会按该样式测量 */
   textClassName?: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                  Helpers                                   */
+/* -------------------------------------------------------------------------- */
+
+interface TypingState {
+  /** 当前渲染的文案；文案列表变化后，会先把它删完再切换 */
+  phrase: string;
+  /** 在文案列表中的下标，已不在列表中时为 -1 */
+  index: number;
+  /** 已打出的字符数（按用户感知的字符计） */
+  count: number;
+  deleting: boolean;
+}
+
+interface GraphemeSegmenter {
+  segment(text: string): Iterable<{ segment: string }>;
+}
+
+/** 按用户感知的字符拆分，避免把 emoji、组合字符拆成两半 */
+function splitGraphemes(text: string): string[] {
+  // 通过结构类型访问，不要求使用方的 TS lib 包含 es2022.intl
+  const Segmenter = (
+    Intl as unknown as {
+      Segmenter?: new (
+        locale?: string,
+        options?: { granularity: "grapheme" },
+      ) => GraphemeSegmenter;
+    }
+  ).Segmenter;
+  if (!Segmenter) return Array.from(text);
+  return Array.from(
+    new Segmenter(undefined, { granularity: "grapheme" }).segment(text),
+    (item) => item.segment,
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -89,6 +127,7 @@ export interface TypewriterProps {
  * - **全文渲染 + 裁剪**：容器内始终渲染完整文案，通过 `overflow: hidden`
  *   + 弹簧宽度实现平滑的"揭开/收回"效果，删除时字符不会凭空闪现消失
  * - **text-left 锚定**：防止父级 `text-center` 继承导致文字居中偏移
+ * - **减弱动态效果**：系统开启后整段文案直接显示，不逐字揭开
  *
  * @example
  * ```tsx
@@ -133,85 +172,120 @@ export function Typewriter({
   className,
   textClassName,
 }: TypewriterProps) {
-  const phraseList = Array.isArray(phrases) ? phrases : [phrases];
-  const safePhrases = phraseList.length > 0 ? phraseList : ["\u00A0"];
+  // 以内容而非引用作为依赖：每次渲染都传入新数组时不会误触发重置
+  const phrasesKey = JSON.stringify(Array.isArray(phrases) ? phrases : [phrases]);
+  const safePhrases = useMemo(() => {
+    // 空字符串没有可打的内容，保留它会让轮播停在原地
+    const list = (JSON.parse(phrasesKey) as string[]).filter(Boolean);
+    return list.length > 0 ? list : ["\u00A0"];
+  }, [phrasesKey]);
 
-  const [phraseIndex, setPhraseIndex] = useState(0);
-  const [displayText, setDisplayText] = useState("");
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [isDone, setIsDone] = useState(false);
+  const [state, setState] = useState<TypingState>(() => ({
+    phrase: safePhrases[0],
+    index: 0,
+    count: 0,
+    deleting: false,
+  }));
   const measureRef = useRef<HTMLSpanElement>(null);
   const hasStarted = useRef(false);
+  const prefersReducedMotion = useReducedMotion() ?? false;
+
+  const { phrase, index: phraseIndex, count, deleting: isDeleting } = state;
+  const graphemes = useMemo(() => splitGraphemes(phrase), [phrase]);
+  const displayText = graphemes.slice(0, count).join("");
 
   const smoothWidth = useSpring(0, {
     stiffness: springConfig?.stiffness ?? 300,
     damping: springConfig?.damping ?? 30,
   });
 
-  const currentPhrase = safePhrases[phraseIndex] ?? safePhrases[0];
+  // 文案内容变化：正在显示的文案仍在新列表中则原地继续，否则先删掉旧文案再打新的
+  useEffect(() => {
+    setState((prev) => {
+      const nextIndex =
+        safePhrases[prev.index] === prev.phrase
+          ? prev.index
+          : safePhrases.indexOf(prev.phrase);
+      if (nextIndex >= 0) {
+        return nextIndex === prev.index ? prev : { ...prev, index: nextIndex };
+      }
+      if (prev.count === 0) {
+        return { phrase: safePhrases[0], index: 0, count: 0, deleting: false };
+      }
+      // index 为 -1，删空后前进一位正好落在新列表的第一段
+      return { ...prev, index: -1, deleting: true };
+    });
+  }, [safePhrases]);
+
+  // 宽度跟随已打出的文字；字体加载、断点切换等引起的尺寸变化由 ResizeObserver 补上
+  useEffect(() => {
+    const el = measureRef.current;
+    if (!el) return;
+
+    const syncWidth = () => {
+      const width = displayText ? el.offsetWidth : 0;
+      if (prefersReducedMotion) smoothWidth.jump(width);
+      else smoothWidth.set(width);
+    };
+
+    syncWidth();
+    const observer = new ResizeObserver(syncWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [displayText, prefersReducedMotion, smoothWidth]);
 
   useEffect(() => {
-    if (!displayText) {
-      smoothWidth.set(0);
-    } else if (measureRef.current) {
-      smoothWidth.set(measureRef.current.scrollWidth);
-    }
-  }, [displayText, smoothWidth]);
-
-  useEffect(() => {
-    if (!currentPhrase || isDone) return;
-
-    const isPhraseComplete = displayText === currentPhrase;
-    const isPhraseEmpty = displayText.length === 0;
+    const total = graphemes.length;
+    const isPhraseComplete = count >= total;
+    const isPhraseEmpty = count === 0;
     const isLastPhrase = phraseIndex === safePhrases.length - 1;
 
-    const timeoutId = window.setTimeout(
-      () => {
-        hasStarted.current = true;
-        if (!isDeleting) {
-          if (!isPhraseComplete) {
-            setDisplayText(currentPhrase.slice(0, displayText.length + 1));
-            return;
-          }
-          if (!loop && isLastPhrase) {
-            setIsDone(true);
-            return;
-          }
-          setIsDeleting(true);
-          return;
-        }
+    // 不循环时停在最后一段；文案或 loop 变化后本 effect 会重新执行
+    if (!loop && !isDeleting && isPhraseComplete && isLastPhrase) return;
 
-        if (!isPhraseEmpty) {
-          setDisplayText(currentPhrase.slice(0, displayText.length - 1));
-          return;
-        }
+    const delay = !hasStarted.current
+      ? initialDelay + typingSpeed
+      : isDeleting
+        ? isPhraseEmpty
+          ? switchInterval
+          : deletingSpeed
+        : isPhraseComplete
+          ? pauseDuration
+          : typingSpeed;
 
-        setIsDeleting(false);
-        setPhraseIndex((i) => (i + 1) % safePhrases.length);
-      },
-      !hasStarted.current
-        ? initialDelay + typingSpeed
-        : isDeleting
-          ? isPhraseEmpty
-            ? switchInterval
-            : deletingSpeed
-          : isPhraseComplete
-            ? pauseDuration
-            : typingSpeed,
-    );
+    const timeoutId = window.setTimeout(() => {
+      hasStarted.current = true;
+      setState((prev) => {
+        if (!prev.deleting) {
+          if (prev.count >= total) return { ...prev, deleting: true };
+          // 减弱动态效果时整段直接出现，不逐字揭开
+          return { ...prev, count: prefersReducedMotion ? total : prev.count + 1 };
+        }
+        if (prev.count > 0) {
+          return { ...prev, count: prefersReducedMotion ? 0 : prev.count - 1 };
+        }
+        const nextIndex = (prev.index + 1) % safePhrases.length;
+        return {
+          phrase: safePhrases[nextIndex],
+          index: nextIndex,
+          count: 0,
+          deleting: false,
+        };
+      });
+    }, delay);
 
     return () => window.clearTimeout(timeoutId);
   }, [
-    currentPhrase,
+    count,
     deletingSpeed,
-    displayText,
-    isDone,
+    graphemes,
     initialDelay,
     isDeleting,
     loop,
     pauseDuration,
     phraseIndex,
-    safePhrases.length,
+    prefersReducedMotion,
+    safePhrases,
     switchInterval,
     typingSpeed,
   ]);
@@ -220,7 +294,7 @@ export function Typewriter({
     cursor === false ? null : cursor === true ? (
       <span
         className={cn(
-          "ml-0.5 shrink-0 inline-block h-[1.1em] w-px animate-pulse bg-current opacity-50",
+          "ml-0.5 shrink-0 inline-block h-[1.1em] w-px animate-pulse bg-current opacity-50 motion-reduce:animate-none",
           cursorClassName,
         )}
       />
@@ -230,16 +304,19 @@ export function Typewriter({
 
   return (
     <span className={className}>
-      <span className="sr-only">{currentPhrase}</span>
+      <span className="sr-only">{phrase}</span>
       <span
         className="relative inline-flex items-center whitespace-nowrap"
         aria-hidden="true"
       >
-        <span
-          ref={measureRef}
-          className="pointer-events-none invisible absolute left-0 top-0 whitespace-nowrap"
-        >
-          {displayText || "\u00A0"}
+        {/* 测量层：文字样式必须与可见文本一致，否则宽度对不上 */}
+        <span className="pointer-events-none invisible absolute left-0 top-0 w-max">
+          <span
+            ref={measureRef}
+            className={cn("inline-block whitespace-nowrap", textClassName)}
+          >
+            {displayText || "\u00A0"}
+          </span>
         </span>
         <motion.span
           className={cn(
@@ -248,7 +325,7 @@ export function Typewriter({
           )}
           style={{ width: smoothWidth }}
         >
-          {currentPhrase}
+          {phrase}
         </motion.span>
         {cursorNode}
       </span>
