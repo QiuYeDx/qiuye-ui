@@ -10,10 +10,26 @@ import {
   Rocket,
   Search,
 } from "lucide-react";
-import { Tour, type TourStep } from "@/components/qiuye-ui/tour";
+import {
+  Tour,
+  type TourLabels,
+  type TourStep,
+} from "@/components/qiuye-ui/tour";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+/** 演示内容是英文产品，同时展示如何用 `labels` 替换默认的中文文案 */
+const ENGLISH_TOUR_LABELS: TourLabels = {
+  skip: "Skip",
+  previous: "Previous",
+  previousCompact: "Prev",
+  next: "Next",
+  done: "Done",
+  stepStatus: (current, total) => `Step ${current} of ${total}`,
+  targetUnavailable:
+    "This target isn't visible right now. You can still continue or skip the tour.",
+};
 
 /** Tour 组件完整演示 */
 export function TourDemo() {
@@ -282,6 +298,7 @@ export function TourDemo() {
         steps={steps}
         maskClosable
         popoverWidth={340}
+        labels={ENGLISH_TOUR_LABELS}
       />
 
       <Tour
@@ -290,6 +307,7 @@ export function TourDemo() {
         steps={scrollSteps}
         maskClosable
         popoverWidth={340}
+        labels={ENGLISH_TOUR_LABELS}
       />
     </div>
   );

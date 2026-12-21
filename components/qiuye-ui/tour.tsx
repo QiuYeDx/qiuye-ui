@@ -13,6 +13,7 @@ import {
   AnimatePresence,
   LayoutGroup,
   motion,
+  useIsPresent,
   useReducedMotion,
 } from "motion/react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
@@ -120,6 +121,8 @@ export interface TourProps {
   scrollIntoView?: boolean;
   /**
    * 是否允许用户点击聚焦区域内的目标元素
+   *
+   * 开启后按 Tab 也能在弹层与目标元素之间切换
    * @default false
    */
   allowTargetInteraction?: boolean;
@@ -180,12 +183,12 @@ export interface TourLabels {
 
 /** Tour 默认界面文案 */
 export const DEFAULT_TOUR_LABELS: TourLabels = {
-  skip: "Skip",
-  previous: "Previous",
-  previousCompact: "Prev",
-  next: "Next",
-  done: "Done",
-  stepStatus: (current, total) => `Step ${current} of ${total}`,
+  skip: "跳过",
+  previous: "上一步",
+  previousCompact: "上一步",
+  next: "下一步",
+  done: "完成",
+  stepStatus: (current, total) => `第 ${current} 步，共 ${total} 步`,
   targetUnavailable: "当前目标暂不可见，你仍然可以继续下一步或跳过引导。",
 };
 
@@ -232,6 +235,7 @@ const DEFAULT_SPOTLIGHT_RADIUS = 12;
 const DEFAULT_OFFSET = 14;
 const DEFAULT_Z_INDEX = 80;
 const DEFAULT_POPOVER_HEIGHT = 220;
+const MIN_POPOVER_MAX_HEIGHT = 160;
 const ARROW_SAFE_OFFSET = 18;
 const SCROLL_STABLE_FRAME_COUNT = 3;
 const SCROLL_STABLE_THRESHOLD = 0.5;
@@ -252,6 +256,12 @@ const reducedTransition = {
 
 const instantTransition = {
   duration: 0,
+};
+
+// 退场比入场短，且不沿用 layout 弹簧，关闭时干脆利落
+const exitTransition = {
+  duration: 0.16,
+  ease: "easeIn" as const,
 };
 
 const clamp = (value: number, min: number, max: number) =>
@@ -387,6 +397,81 @@ const isEditableTarget = (target: EventTarget | null) => {
     target.isContentEditable
   );
 };
+
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "summary",
+  "audio[controls]",
+  "video[controls]",
+  "[contenteditable]:not([contenteditable='false'])",
+  "[tabindex]",
+].join(",");
+
+/** 按 DOM 顺序收集容器内（可选包含容器自身）能用 Tab 到达的元素 */
+const getTabbableElements = (container: HTMLElement, includeSelf = false) => {
+  const elements = Array.from(
+    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+  );
+  if (includeSelf && container.matches(FOCUSABLE_SELECTOR)) {
+    elements.unshift(container);
+  }
+
+  return elements.filter(
+    (element) =>
+      element.tabIndex >= 0 &&
+      element.getClientRects().length > 0 &&
+      window.getComputedStyle(element).visibility !== "hidden" &&
+      !element.closest("[inert]"),
+  );
+};
+
+/** 事件目标到弹层之间，是否有能继续朝该方向滚动的容器 */
+const canScrollWithin = (
+  target: EventTarget | null,
+  boundary: HTMLElement | null,
+  deltaY: number | null,
+) => {
+  if (!boundary || !(target instanceof Node) || !boundary.contains(target)) {
+    return false;
+  }
+
+  let element =
+    target instanceof Element ? target : (target.parentElement ?? null);
+  while (element && boundary.contains(element)) {
+    const { overflowY } = window.getComputedStyle(element);
+    const maxScroll = element.scrollHeight - element.clientHeight;
+    if ((overflowY === "auto" || overflowY === "scroll") && maxScroll > 0) {
+      // 触摸时方向未知，交给容器自身的 overscroll-contain 阻断滚动链
+      if (deltaY === null) return true;
+      if (deltaY < 0 && element.scrollTop > 0) return true;
+      if (deltaY > 0 && element.scrollTop < maxScroll - 1) return true;
+    }
+    element = element.parentElement;
+  }
+
+  return false;
+};
+
+/** 浮层根节点：退场期间立即失活，避免遮罩继续拦截点击 */
+function TourLayer({
+  inactive,
+  ...props
+}: React.ComponentProps<typeof motion.div> & { inactive: boolean }) {
+  const isPresent = useIsPresent();
+  const disabled = inactive || !isPresent;
+
+  return (
+    <motion.div
+      {...props}
+      inert={disabled ? true : undefined}
+      aria-hidden={disabled ? true : undefined}
+    />
+  );
+}
 
 const getStepKey = (step: TourStep | undefined, index: number) =>
   step?.id ?? `step-${index}`;
@@ -570,6 +655,7 @@ const getArrowClassName = (placement: TourPlacement) => {
  * - 内置遮罩层、透明聚焦区域和步骤进度
  * - 聚焦区域与 Popover 使用 Motion `layoutId` 平滑迁移
  * - 支持上一步、下一步、跳过、完成、键盘退出与自动滚动定位
+ * - 弹层高度不超过视口，说明过长时在弹层内部滚动
  *
  * @example
  * ```tsx
@@ -1041,18 +1127,22 @@ export function Tour({
   useEffect(() => {
     if (!resolvedOpen) return;
 
-    const preventScroll = (event: Event) => {
-      if (event.cancelable) {
-        event.preventDefault();
-      }
+    // 锁住页面滚动，但放行弹层内部的长内容
+    const preventScroll = (event: Event, deltaY: number | null) => {
+      if (!event.cancelable) return;
+      if (canScrollWithin(event.target, popoverRef.current, deltaY)) return;
+      event.preventDefault();
     };
+    const handleWheel = (event: WheelEvent) =>
+      preventScroll(event, event.deltaY);
+    const handleTouchMove = (event: TouchEvent) => preventScroll(event, null);
 
-    window.addEventListener("wheel", preventScroll, { passive: false });
-    window.addEventListener("touchmove", preventScroll, { passive: false });
+    window.addEventListener("wheel", handleWheel, { passive: false });
+    window.addEventListener("touchmove", handleTouchMove, { passive: false });
 
     return () => {
-      window.removeEventListener("wheel", preventScroll);
-      window.removeEventListener("touchmove", preventScroll);
+      window.removeEventListener("wheel", handleWheel);
+      window.removeEventListener("touchmove", handleTouchMove);
     };
   }, [resolvedOpen]);
 
@@ -1088,6 +1178,54 @@ export function Tour({
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [next, previous, resolvedOpen, scrollPhase, skip]);
+
+  // 限制 Tab 范围：遮罩挡住了页面，焦点也不应跑到遮罩后面
+  useEffect(() => {
+    if (!resolvedOpen || !showMask) return;
+
+    const handleTab = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || event.defaultPrevented) return;
+      const popover = popoverRef.current;
+      if (!popover) return;
+
+      const popoverItems = getTabbableElements(popover);
+      const targetItems =
+        allowTargetInteraction && targetElement
+          ? getTabbableElements(targetElement, true)
+          : [];
+      const items = [...popoverItems, ...targetItems];
+      if (items.length === 0) {
+        event.preventDefault();
+        popover.focus({ preventScroll: true });
+        return;
+      }
+
+      const activeElement = document.activeElement;
+      const activeIndex = items.findIndex((item) => item === activeElement);
+      const step = event.shiftKey ? -1 : 1;
+      const nextIndex =
+        activeIndex === -1
+          ? event.shiftKey
+            ? items.length - 1
+            : 0
+          : (activeIndex + step + items.length) % items.length;
+
+      // 同一区域内交给浏览器处理，只接管首尾循环和区域之间的跳转
+      const sameRegion =
+        activeIndex !== -1 &&
+        activeIndex < popoverItems.length === nextIndex < popoverItems.length;
+      const wrapped = event.shiftKey
+        ? nextIndex >= activeIndex
+        : nextIndex <= activeIndex;
+      if (sameRegion && !wrapped) return;
+
+      event.preventDefault();
+      items[nextIndex]?.focus({ preventScroll: true });
+    };
+
+    window.addEventListener("keydown", handleTab);
+    return () => window.removeEventListener("keydown", handleTab);
+  }, [allowTargetInteraction, resolvedOpen, showMask, targetElement]);
 
   useEffect(() => {
     if (!resolvedOpen) return;
@@ -1138,11 +1276,13 @@ export function Tour({
     if (!resolvedOpen || !popoverRef.current) return;
 
     const updateSize = () => {
-      const rect = popoverRef.current?.getBoundingClientRect();
-      if (!rect) return;
+      const popover = popoverRef.current;
+      if (!popover) return;
+      // 读取布局尺寸：getBoundingClientRect 会受 layout 动画的缩放影响，
+      // 切换到更长的步骤时会量到旧高度，导致弹层超出视口
       setPopoverSize({
-        width: rect.width || popoverWidth,
-        height: rect.height || DEFAULT_POPOVER_HEIGHT,
+        width: popover.offsetWidth || popoverWidth,
+        height: popover.offsetHeight || DEFAULT_POPOVER_HEIGHT,
       });
     };
 
@@ -1255,10 +1395,9 @@ export function Tour({
     ];
   }, [spotlightRect, viewport]);
 
-  if (!mounted || !resolvedOpen || steps.length === 0 || !activeStep) {
-    return null;
-  }
+  if (!mounted) return null;
 
+  const isActive = resolvedOpen && steps.length > 0 && Boolean(activeStep);
   const missingTarget = hasMeasured && !targetElement;
   const shouldRenderSpotlight = Boolean(showMask && spotlightRect);
   const shouldRenderMaskBlockers = Boolean(
@@ -1270,264 +1409,282 @@ export function Tour({
 
   return createPortal(
     <AnimatePresence>
-      <motion.div
-        key="tour-root"
-        className={cn("fixed inset-0 pointer-events-none", className)}
-        style={{ zIndex }}
-        inert={scrollPhase !== "idle" ? true : undefined}
-        aria-hidden={scrollPhase !== "idle" ? true : undefined}
-        initial={{ opacity: 0 }}
-        animate={{ opacity: scrollPhase === "idle" ? 1 : 0 }}
-        exit={{ opacity: 0 }}
-        transition={
-          prefersReducedMotion ? reducedTransition : { duration: 0.2 }
-        }
-      >
-        <LayoutGroup id={`${instanceId}-layout`}>
-          {shouldRenderMaskBlockers &&
-            blockers.map((blocker) => (
+      {isActive && activeStep && (
+        <TourLayer
+          key="tour-root"
+          className={cn("fixed inset-0 pointer-events-none", className)}
+          style={{ zIndex }}
+          inactive={scrollPhase !== "idle"}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: scrollPhase === "idle" ? 1 : 0 }}
+          exit={{ opacity: 0, transition: exitTransition }}
+          transition={
+            prefersReducedMotion ? reducedTransition : { duration: 0.2 }
+          }
+        >
+          <LayoutGroup id={`${instanceId}-layout`}>
+            {shouldRenderMaskBlockers &&
+              blockers.map((blocker) => (
+                <div
+                  key={blocker.key}
+                  className="fixed pointer-events-auto"
+                  style={blocker.style}
+                  onClick={handleMaskClick}
+                />
+              ))}
+
+            {shouldRenderTargetBlocker && (
               <div
-                key={blocker.key}
                 className="fixed pointer-events-auto"
-                style={blocker.style}
+                style={{
+                  top: spotlightRect?.top,
+                  left: spotlightRect?.left,
+                  width: spotlightRect?.width,
+                  height: spotlightRect?.height,
+                }}
                 onClick={handleMaskClick}
               />
-            ))}
+            )}
 
-          {shouldRenderTargetBlocker && (
-            <div
-              className="fixed pointer-events-auto"
-              style={{
-                top: spotlightRect?.top,
-                left: spotlightRect?.left,
-                width: spotlightRect?.width,
-                height: spotlightRect?.height,
-              }}
-              onClick={handleMaskClick}
-            />
-          )}
-
-          {shouldRenderSpotlight && spotlightRect && (
-            <motion.div
-              layout
-              layoutId={`${instanceId}-spotlight`}
-              className={cn(
-                "fixed pointer-events-none border border-white/70 ring-1 ring-primary/50",
-                "shadow-[0_0_0_9999px_rgba(2,6,23,0.58)] dark:shadow-[0_0_0_9999px_rgba(0,0,0,0.68)]",
-                spotlightClassName,
-              )}
-              style={{
-                top: spotlightRect.top,
-                left: spotlightRect.left,
-                width: spotlightRect.width,
-                height: spotlightRect.height,
-                borderRadius: spotlightRadius,
-              }}
-              transition={positionTransition}
-            />
-          )}
-
-          {hasMeasured && (
-            <motion.div
-              ref={popoverRef}
-              tabIndex={-1}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby={titleId}
-              aria-describedby={contentId}
-              layout
-              layoutId={`${instanceId}-popover`}
-              className={cn(
-                "fixed pointer-events-auto outline-none",
-                "rounded-lg border border-border/80 bg-popover text-popover-foreground shadow-2xl",
-                "focus-visible:ring-2 focus-visible:ring-primary/45 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-                popoverClassName,
-                activeStep.popoverClassName,
-              )}
-              style={
-                {
-                  top: popoverPosition.top,
-                  left: popoverPosition.left,
-                  width: popoverPosition.width,
-                  "--tour-arrow-x": `${popoverPosition.arrowX}px`,
-                  "--tour-arrow-y": `${popoverPosition.arrowY}px`,
-                } as React.CSSProperties
-              }
-              initial={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.96, y: 6 }
-              }
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.98, y: 4 }
-              }
-              transition={positionTransition}
-            >
-              {spotlightRect && (
-                <span
-                  aria-hidden
-                  className={cn(
-                    "absolute z-0 size-3 rotate-45 border-border/80 bg-popover",
-                    popoverPosition.placement === "top" && "border-r border-b",
-                    popoverPosition.placement === "bottom" &&
-                      "border-l border-t",
-                    popoverPosition.placement === "left" && "border-t border-r",
-                    popoverPosition.placement === "right" &&
-                      "border-b border-l",
-                    getArrowClassName(popoverPosition.placement),
-                  )}
-                />
-              )}
-
+            {shouldRenderSpotlight && spotlightRect && (
               <motion.div
                 layout
+                layoutId={`${instanceId}-spotlight`}
                 className={cn(
-                  "relative z-10",
-                  isCompactFooter ? "space-y-3 p-3" : "space-y-4 p-4",
+                  "fixed pointer-events-none border border-white/70 ring-1 ring-primary/50",
+                  "shadow-[0_0_0_9999px_rgba(2,6,23,0.58)] dark:shadow-[0_0_0_9999px_rgba(0,0,0,0.68)]",
+                  spotlightClassName,
                 )}
+                style={{
+                  top: spotlightRect.top,
+                  left: spotlightRect.left,
+                  width: spotlightRect.width,
+                  height: spotlightRect.height,
+                  borderRadius: spotlightRadius,
+                }}
+                transition={positionTransition}
+              />
+            )}
+
+            {hasMeasured && (
+              <motion.div
+                ref={popoverRef}
+                tabIndex={-1}
+                role="dialog"
+                aria-modal={showMask && !allowTargetInteraction}
+                aria-labelledby={titleId}
+                aria-describedby={contentId}
+                layout
+                layoutId={`${instanceId}-popover`}
+                className={cn(
+                  "fixed pointer-events-auto flex flex-col outline-none",
+                  "rounded-lg border border-border/80 bg-popover text-popover-foreground shadow-2xl",
+                  "focus-visible:ring-2 focus-visible:ring-primary/45 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                  popoverClassName,
+                  activeStep.popoverClassName,
+                )}
+                style={
+                  {
+                    top: popoverPosition.top,
+                    left: popoverPosition.left,
+                    width: popoverPosition.width,
+                    maxHeight: Math.max(
+                      MIN_POPOVER_MAX_HEIGHT,
+                      viewport.height - viewportPadding * 2,
+                    ),
+                    "--tour-arrow-x": `${popoverPosition.arrowX}px`,
+                    "--tour-arrow-y": `${popoverPosition.arrowY}px`,
+                  } as React.CSSProperties
+                }
+                initial={
+                  prefersReducedMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, scale: 0.96, y: 6 }
+                }
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={
+                  prefersReducedMotion
+                    ? { opacity: 0, transition: exitTransition }
+                    : {
+                        opacity: 0,
+                        scale: 0.98,
+                        y: 4,
+                        transition: exitTransition,
+                      }
+                }
                 transition={positionTransition}
               >
-                <motion.div
-                  layout
-                  className="flex items-start justify-between gap-3"
-                  transition={positionTransition}
-                >
-                  <div className="min-w-0 space-y-1">
-                    <h2
-                      id={titleId}
-                      className="text-sm font-semibold leading-6 text-popover-foreground"
-                    >
-                      {activeStep.title}
-                    </h2>
-                    <div className="sr-only" aria-live="polite">
-                      {labels.stepStatus(
-                        clampedVisualStepIndex + 1,
-                        steps.length,
-                      )}
-                    </div>
-                  </div>
-                  <Badge
-                    variant="outline"
-                    className="shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px]"
-                  >
-                    {clampedVisualStepIndex + 1} / {steps.length}
-                  </Badge>
-                </motion.div>
+                {spotlightRect && (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "absolute z-0 size-3 rotate-45 border-border/80 bg-popover",
+                      popoverPosition.placement === "top" && "border-r border-b",
+                      popoverPosition.placement === "bottom" &&
+                        "border-l border-t",
+                      popoverPosition.placement === "left" && "border-t border-r",
+                      popoverPosition.placement === "right" &&
+                        "border-b border-l",
+                      getArrowClassName(popoverPosition.placement),
+                    )}
+                  />
+                )}
 
                 <motion.div
                   layout
-                  className="relative overflow-hidden"
+                  className={cn(
+                    "relative z-10 flex min-h-0 flex-col",
+                    isCompactFooter ? "gap-3 p-3" : "gap-4 p-4",
+                  )}
                   transition={positionTransition}
                 >
-                  <AnimatePresence mode="popLayout" initial={false}>
-                    <motion.div
-                      layout
-                      key={stepKey}
-                      id={contentId}
-                      className="text-sm leading-6 text-muted-foreground"
-                      initial={
-                        prefersReducedMotion
-                          ? { opacity: 0 }
-                          : { opacity: 0, y: 4 }
-                      }
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={
-                        prefersReducedMotion
-                          ? { opacity: 0 }
-                          : { opacity: 0, y: -4 }
-                      }
-                      transition={
-                        contentTransition
-                      }
-                    >
-                      {activeStep.content}
-                      {missingTarget && (
-                        <p className="mt-2 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
-                          {labels.targetUnavailable}
-                        </p>
-                      )}
-                    </motion.div>
-                  </AnimatePresence>
-                </motion.div>
-
-                {renderFooter && renderContext ? (
-                  renderFooter(renderContext)
-                ) : (
                   <motion.div
                     layout
-                    className={cn(
-                      "flex items-center justify-between pt-1",
-                      isCompactFooter ? "gap-1.5" : "flex-wrap gap-2",
-                    )}
+                    className="flex shrink-0 items-start justify-between gap-3"
                     transition={positionTransition}
                   >
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className={cn(
-                        "h-7 cursor-pointer px-2 text-muted-foreground",
-                        isCompactFooter && "text-xs",
-                      )}
-                      onClick={skip}
+                    <div className="min-w-0 space-y-1">
+                      <h2
+                        id={titleId}
+                        className="text-sm font-semibold leading-6 text-popover-foreground"
+                      >
+                        {activeStep.title}
+                      </h2>
+                      <div className="sr-only" aria-live="polite">
+                        {labels.stepStatus(
+                          clampedVisualStepIndex + 1,
+                          steps.length,
+                        )}
+                      </div>
+                    </div>
+                    <Badge
+                      variant="outline"
+                      className="shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px]"
                     >
-                      {labels.skip}
-                    </Button>
+                      {clampedVisualStepIndex + 1} / {steps.length}
+                    </Badge>
+                  </motion.div>
 
+                  <motion.div
+                    layout
+                    layoutScroll
+                    className="relative min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain"
+                    transition={positionTransition}
+                  >
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      <motion.div
+                        layout
+                        key={stepKey}
+                        id={contentId}
+                        className="text-sm leading-6 text-muted-foreground"
+                        initial={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: 4 }
+                        }
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: -4 }
+                        }
+                        transition={
+                          contentTransition
+                        }
+                      >
+                        {activeStep.content}
+                        {missingTarget && (
+                          <p className="mt-2 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+                            {labels.targetUnavailable}
+                          </p>
+                        )}
+                      </motion.div>
+                    </AnimatePresence>
+                  </motion.div>
+
+                  {renderFooter && renderContext ? (
                     <div
                       className={cn(
-                        "flex items-center",
-                        isCompactFooter ? "gap-1.5" : "gap-2",
+                        "shrink-0",
+                        isCompactFooter ? "space-y-3" : "space-y-4",
                       )}
+                    >
+                      {renderFooter(renderContext)}
+                    </div>
+                  ) : (
+                    <motion.div
+                      layout
+                      className={cn(
+                        "flex shrink-0 items-center justify-between pt-1",
+                        isCompactFooter ? "gap-1.5" : "flex-wrap gap-2",
+                      )}
+                      transition={positionTransition}
                     >
                       <Button
                         type="button"
-                        variant="outline"
+                        variant="ghost"
                         size="sm"
                         className={cn(
-                          "h-7 cursor-pointer",
-                          isCompactFooter
-                            ? "gap-1 pl-1.5 pr-2.5 text-xs has-[>svg]:pl-1.5 has-[>svg]:pr-2.5"
-                            : "gap-1.5 pl-2 pr-3 has-[>svg]:pl-2 has-[>svg]:pr-3",
-                        )}
-                        disabled={isFirstStep}
-                        onClick={previous}
-                      >
-                        <ChevronLeft className="size-3.5" />
-                        {isCompactFooter
-                          ? labels.previousCompact
-                          : labels.previous}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        className={cn(
-                          "h-7 cursor-pointer",
+                          "h-7 cursor-pointer px-2 text-muted-foreground",
                           isCompactFooter && "text-xs",
-                          isLastStep
-                            ? isCompactFooter
-                              ? "px-2.5"
-                              : "px-3.5"
-                            : isCompactFooter
-                              ? "gap-1 pl-2.5 pr-1.5 has-[>svg]:pl-2.5 has-[>svg]:pr-1.5"
-                              : "gap-1.5 pl-3 pr-2 has-[>svg]:pl-3 has-[>svg]:pr-2",
                         )}
-                        onClick={next}
+                        onClick={skip}
                       >
-                        {isLastStep ? labels.done : labels.next}
-                        {!isLastStep && <ChevronRight className="size-3.5" />}
+                        {labels.skip}
                       </Button>
-                    </div>
-                  </motion.div>
-                )}
+
+                      <div
+                        className={cn(
+                          "flex items-center",
+                          isCompactFooter ? "gap-1.5" : "gap-2",
+                        )}
+                      >
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className={cn(
+                            "h-7 cursor-pointer",
+                            isCompactFooter
+                              ? "gap-1 pl-1.5 pr-2.5 text-xs has-[>svg]:pl-1.5 has-[>svg]:pr-2.5"
+                              : "gap-1.5 pl-2 pr-3 has-[>svg]:pl-2 has-[>svg]:pr-3",
+                          )}
+                          disabled={isFirstStep}
+                          onClick={previous}
+                        >
+                          <ChevronLeft className="size-3.5" />
+                          {isCompactFooter
+                            ? labels.previousCompact
+                            : labels.previous}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          className={cn(
+                            "h-7 cursor-pointer",
+                            isCompactFooter && "text-xs",
+                            isLastStep
+                              ? isCompactFooter
+                                ? "px-2.5"
+                                : "px-3.5"
+                              : isCompactFooter
+                                ? "gap-1 pl-2.5 pr-1.5 has-[>svg]:pl-2.5 has-[>svg]:pr-1.5"
+                                : "gap-1.5 pl-3 pr-2 has-[>svg]:pl-3 has-[>svg]:pr-2",
+                          )}
+                          onClick={next}
+                        >
+                          {isLastStep ? labels.done : labels.next}
+                          {!isLastStep && <ChevronRight className="size-3.5" />}
+                        </Button>
+                      </div>
+                    </motion.div>
+                  )}
+                </motion.div>
               </motion.div>
-            </motion.div>
-          )}
-        </LayoutGroup>
-      </motion.div>
+            )}
+          </LayoutGroup>
+        </TourLayer>
+      )}
     </AnimatePresence>,
     document.body,
   );

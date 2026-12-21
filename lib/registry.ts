@@ -4508,7 +4508,8 @@ export const componentRegistry: ComponentRegistry = {
       {
         name: "allowTargetInteraction",
         type: "boolean",
-        description: "是否允许用户点击聚焦区域内的目标元素",
+        description:
+          "是否允许用户点击聚焦区域内的目标元素，开启后按 Tab 也能在弹层与目标之间切换",
         required: false,
         default: "false",
       },
@@ -4579,7 +4580,7 @@ export const componentRegistry: ComponentRegistry = {
         required: false,
       },
     ],
-    version: "1.0.0",
+    version: "1.1.0",
     author: "QiuYeDx",
     tags: [
       "tour",

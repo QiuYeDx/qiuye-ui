@@ -580,7 +580,17 @@ export function TourSimpleDemo() {
         </div>
       </div>
 
-      <Tour open={open} onOpenChange={setOpen} steps={steps} />
+      <Tour
+        open={open}
+        onOpenChange={setOpen}
+        steps={steps}
+        labels={{
+          skip: "Skip",
+          previous: "Previous",
+          next: "Next",
+          done: "Done",
+        }}
+      />
     </div>
   );
 }
