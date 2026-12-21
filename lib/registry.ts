@@ -2328,7 +2328,7 @@ export const componentRegistry: ComponentRegistry = {
         name: "fadeMasks",
         type: "boolean",
         description:
-          '是否在 layout="responsive" 或 "scroll" 发生横向溢出时显示左右渐变遮罩',
+          '是否在 layout="responsive" 或 "scroll" 发生横向溢出时让左右边缘渐隐（基于 mask-image，适配任意背景）',
         required: false,
         default: "true",
       },
@@ -2374,6 +2374,13 @@ export const componentRegistry: ComponentRegistry = {
         default: "true",
       },
       {
+        name: "labels",
+        type: "Partial<ResponsiveTabsLabels>",
+        description:
+          "界面文案（用于国际化）：scrollLeft、scrollRight；未传入的字段使用 DEFAULT_RESPONSIVE_TABS_LABELS",
+        required: false,
+      },
+      {
         name: "size",
         type: '"default" | "sm"',
         description:
@@ -2382,7 +2389,7 @@ export const componentRegistry: ComponentRegistry = {
         default: "default",
       },
     ],
-    version: "1.4.2",
+    version: "1.5.0",
     author: "QiuYeDx",
     tags: [
       "tabs",

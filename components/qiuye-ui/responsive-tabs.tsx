@@ -7,7 +7,14 @@ import { Button } from "@/components/ui/button";
 import { SmoothCorners } from "@/components/qiuye-ui/smooth-corners";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { AnimatePresence, motion } from "motion/react";
+import {
+  animate,
+  AnimatePresence,
+  motion,
+  MotionConfig,
+  useMotionTemplate,
+  useMotionValue,
+} from "motion/react";
 
 /** 单个 Tab 选项的配置 */
 export interface TabItem {
@@ -37,6 +44,23 @@ type LayoutMode = "responsive" | "scroll" | "grid";
  * - `"sm"` — 紧凑小尺寸，适用于工具栏、表单内嵌等场景
  */
 type TabSize = "default" | "sm";
+
+/** ResponsiveTabs 的界面文案 */
+export interface ResponsiveTabsLabels {
+  /** 向左滚动按钮 */
+  scrollLeft: string;
+  /** 向右滚动按钮 */
+  scrollRight: string;
+}
+
+/** ResponsiveTabs 默认界面文案 */
+export const DEFAULT_RESPONSIVE_TABS_LABELS: ResponsiveTabsLabels = {
+  scrollLeft: "向左滚动",
+  scrollRight: "向右滚动",
+};
+
+/** 边缘渐隐的过渡时长（秒） */
+const EDGE_FADE_DURATION = 0.3;
 
 /** ResponsiveTabs 组件的属性 */
 export interface ResponsiveTabsProps {
@@ -79,7 +103,9 @@ export interface ResponsiveTabsProps {
   /** 根容器的自定义 className */
   className?: string;
   /**
-   * 是否在 responsive / scroll 模式发生横向溢出时显示左右渐变遮罩
+   * 是否在 responsive / scroll 模式发生横向溢出时让左右边缘渐隐
+   *
+   * 通过 `mask-image` 淡出内容本身，`listClassName` 改成任意背景都能衔接
    * @default true
    */
   fadeMasks?: boolean;
@@ -103,6 +129,8 @@ export interface ResponsiveTabsProps {
    * @default "default"
    */
   size?: TabSize;
+  /** 界面文案（用于国际化），未传入的字段使用 `DEFAULT_RESPONSIVE_TABS_LABELS` */
+  labels?: Partial<ResponsiveTabsLabels>;
 }
 
 /**
@@ -155,6 +183,7 @@ const ResponsiveTabs = React.forwardRef<
       fadeMaskWidth = 64,
       animatedHighlight = true,
       size = "default",
+      labels: labelsProp,
       ...props
     },
     ref,
@@ -162,6 +191,7 @@ const ResponsiveTabs = React.forwardRef<
     // layoutId 动画高亮的唯一前缀（避免多实例冲突）
     const instanceId = React.useId();
     const isSm = size === "sm";
+    const labels = { ...DEFAULT_RESPONSIVE_TABS_LABELS, ...labelsProp };
 
     // 背景容器（不滚）
     const tabsListRef = useRef<HTMLDivElement>(null);
@@ -220,6 +250,26 @@ const ResponsiveTabs = React.forwardRef<
         setShowRightFade(maxScroll > 0 && scrollLeft < maxScroll - 1);
       }
     }, [scrollButtons, fadeMasks, isScrollAll, isResponsive]);
+
+    // 边缘不透明度：1 为完全显示，0 为淡出到背景
+    const leftEdgeOpacity = useMotionValue(1);
+    const rightEdgeOpacity = useMotionValue(1);
+    const edgeMask = useMotionTemplate`linear-gradient(to right, rgb(0 0 0 / ${leftEdgeOpacity}), #000 ${fadeMaskWidth}px, #000 calc(100% - ${fadeMaskWidth}px), rgb(0 0 0 / ${rightEdgeOpacity}))`;
+    const hasEdgeMask = fadeMasks && !isGridAll;
+
+    useEffect(() => {
+      const controls = animate(leftEdgeOpacity, showLeftFade ? 0 : 1, {
+        duration: EDGE_FADE_DURATION,
+      });
+      return () => controls.stop();
+    }, [leftEdgeOpacity, showLeftFade]);
+
+    useEffect(() => {
+      const controls = animate(rightEdgeOpacity, showRightFade ? 0 : 1, {
+        duration: EDGE_FADE_DURATION,
+      });
+      return () => controls.stop();
+    }, [rightEdgeOpacity, showRightFade]);
 
     // 左右滚动
     const scrollByDir = (dir: "left" | "right") => {
@@ -339,14 +389,12 @@ const ResponsiveTabs = React.forwardRef<
     const outerRelativeClass = "relative w-full min-w-0";
     const sizeClasses = isSm
       ? {
-          listRadiusClass: "rounded-lg",
           listRadius: 10,
           triggerRadius: 8,
           gutter: "p-[3px]",
           gap: "gap-0.5",
         }
       : {
-          listRadiusClass: "rounded-xl",
           listRadius: 14,
           triggerRadius: 10,
           gutter: "p-1",
@@ -420,205 +468,179 @@ const ResponsiveTabs = React.forwardRef<
         className={cn("w-full", className)}
         {...props}
       >
-        <div
-          className={outerRelativeClass}
-          onPointerEnter={() => setIsTabAreaHovered(true)}
-          onPointerLeave={() => setIsTabAreaHovered(false)}
-        >
-          {/* 按钮相对背景层定位，四周内缩一致且不随内容滚动。 */}
-          <SmoothCorners
-            asChild
-            radius={sizeClasses.listRadius}
-            smoothing={0.7}
+        {/* 系统开启“减弱动态效果”时底色与箭头直接到位，不做位移和缩放 */}
+        <MotionConfig reducedMotion="user">
+          <div
+            className={outerRelativeClass}
+            onPointerEnter={() => setIsTabAreaHovered(true)}
+            onPointerLeave={() => setIsTabAreaHovered(false)}
           >
-            <TabsList ref={tabsListRef} className={listClass}>
-              {/* 左侧按钮 */}
-              <AnimatePresence>
-                {scrollButtons &&
-                  !isGridAll &&
-                  showLeftButton &&
-                  hasHoverDevice &&
-                  isTabAreaHovered && (
-                    <motion.div
-                      className={cn(
-                        "absolute inset-y-1 left-1 z-10 flex origin-left",
-                        isSm ? "w-6" : "w-8",
-                      )}
-                      initial={{ opacity: 0, scale: 0, x: -10 }}
-                      animate={{ opacity: 1, scale: 1, x: 0 }}
-                      exit={{ opacity: 0, scale: 0, x: -10 }}
-                      transition={{ duration: 0.15 }}
-                    >
-                      <SmoothCorners
-                        asChild
-                        radius={isSm ? 6 : 8}
-                        smoothing={0.7}
-                      >
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className={scrollButtonClass}
-                          onClick={() => scrollByDir("left")}
-                          aria-label="向左滚动"
-                          title="向左滚动"
-                        >
-                          <ChevronLeft className={isSm ? "size-3" : "size-4"} />
-                        </Button>
-                      </SmoothCorners>
-                    </motion.div>
-                  )}
-              </AnimatePresence>
-
-              {/* 右侧按钮 */}
-              <AnimatePresence>
-                {scrollButtons &&
-                  !isGridAll &&
-                  showRightButton &&
-                  hasHoverDevice &&
-                  isTabAreaHovered && (
-                    <motion.div
-                      className={cn(
-                        "absolute inset-y-1 right-1 z-10 flex origin-right",
-                        isSm ? "w-6" : "w-8",
-                      )}
-                      initial={{ opacity: 0, scale: 0, x: 10 }}
-                      animate={{ opacity: 1, scale: 1, x: 0 }}
-                      exit={{ opacity: 0, scale: 0, x: 10 }}
-                      transition={{ duration: 0.15 }}
-                    >
-                      <SmoothCorners
-                        asChild
-                        radius={isSm ? 6 : 8}
-                        smoothing={0.7}
-                      >
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className={scrollButtonClass}
-                          onClick={() => scrollByDir("right")}
-                          aria-label="向右滚动"
-                          title="向右滚动"
-                        >
-                          <ChevronRight
-                            className={isSm ? "size-3" : "size-4"}
-                          />
-                        </Button>
-                      </SmoothCorners>
-                    </motion.div>
-                  )}
-              </AnimatePresence>
-
-              {/* 仅 scroller 层滚动 */}
-              <div
-                ref={scrollerRef}
-                className={scrollerClass}
-                style={!isGridAll ? { touchAction: "pan-x" } : undefined}
-              >
-                {/* 真正承载触发器的行 */}
-                <div ref={rowRef} className={rowClass}>
-                  {items.map((item) => (
-                    <SmoothCorners
-                      key={item.value}
-                      asChild
-                      radius={sizeClasses.triggerRadius}
-                      smoothing={0.7}
-                    >
-                      <TabsTrigger
-                        value={item.value}
-                        disabled={item.disabled}
-                        className={triggerClass}
-                      >
-                        {/* layoutId 动画高亮底色 */}
-                        {animatedHighlight && value === item.value && (
-                          <SmoothCorners
-                            asChild
-                            radius={sizeClasses.triggerRadius}
-                            smoothing={0.7}
-                          >
-                            <motion.span
-                              layoutId={`${instanceId}-tab-highlight`}
-                              className={cn(
-                                "absolute inset-0 border border-foreground/15 bg-background dark:border-input dark:bg-input/30",
-                                isSm
-                                  ? "shadow-xs shadow-black/10 dark:shadow-black/5"
-                                  : "shadow-sm",
-                              )}
-                              transition={{
-                                type: "spring",
-                                bounce: 0.15,
-                                duration: 0.4,
-                              }}
-                            />
-                          </SmoothCorners>
+            {/* 按钮相对背景层定位，四周内缩一致且不随内容滚动。 */}
+            <SmoothCorners
+              asChild
+              radius={sizeClasses.listRadius}
+              smoothing={0.7}
+            >
+              <TabsList ref={tabsListRef} className={listClass}>
+                {/* 左侧按钮 */}
+                <AnimatePresence>
+                  {scrollButtons &&
+                    !isGridAll &&
+                    showLeftButton &&
+                    hasHoverDevice &&
+                    isTabAreaHovered && (
+                      <motion.div
+                        className={cn(
+                          "absolute inset-y-1 left-1 z-10 flex origin-left",
+                          isSm ? "w-6" : "w-8",
                         )}
-                        <span
-                          className={cn(
-                            "flex items-center max-w-full",
-                            isSm ? "gap-1.5" : "gap-2",
-                            animatedHighlight && "relative z-[1]",
-                          )}
+                        initial={{ opacity: 0, scale: 0, x: -10 }}
+                        animate={{ opacity: 1, scale: 1, x: 0 }}
+                        exit={{ opacity: 0, scale: 0, x: -10 }}
+                        transition={{ duration: 0.15 }}
+                      >
+                        <SmoothCorners
+                          asChild
+                          radius={isSm ? 6 : 8}
+                          smoothing={0.7}
                         >
-                          {item.icon && (
-                            <span className="shrink-0">{item.icon}</span>
-                          )}
-                          <span className="truncate">{item.label}</span>
-                          {item.badge !== undefined && (
-                            <Badge
-                              variant="secondary"
-                              className={
-                                isSm
-                                  ? "ml-0.5 h-3.5 min-w-[16px] px-0.5 text-[10px]"
-                                  : "ml-1 h-4 min-w-[20px] px-1 text-xs"
-                              }
-                            >
-                              {item.badge}
-                            </Badge>
-                          )}
-                        </span>
-                      </TabsTrigger>
-                    </SmoothCorners>
-                  ))}
-                </div>
-              </div>
-
-              {/* 渐变遮罩 */}
-              <AnimatePresence>
-                {fadeMasks && (isScrollAll || isResponsive) && showLeftFade && (
-                  <motion.div
-                    aria-hidden="true"
-                    className={cn(
-                      "pointer-events-none absolute left-0 top-0 bottom-0 z-[5] bg-gradient-to-r from-muted to-transparent",
-                      sizeClasses.listRadiusClass,
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className={scrollButtonClass}
+                            onClick={() => scrollByDir("left")}
+                            aria-label={labels.scrollLeft}
+                            title={labels.scrollLeft}
+                          >
+                            <ChevronLeft className={isSm ? "size-3" : "size-4"} />
+                          </Button>
+                        </SmoothCorners>
+                      </motion.div>
                     )}
-                    style={{ width: `${fadeMaskWidth}px` }}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.3 }}
-                  />
-                )}
-              </AnimatePresence>
-              <AnimatePresence>
-                {fadeMasks &&
-                  (isScrollAll || isResponsive) &&
-                  showRightFade && (
-                    <motion.div
-                      aria-hidden="true"
-                      className={cn(
-                        "pointer-events-none absolute right-0 top-0 bottom-0 z-[5] bg-gradient-to-l from-muted to-transparent",
-                        sizeClasses.listRadiusClass,
-                      )}
-                      style={{ width: `${fadeMaskWidth}px` }}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      transition={{ duration: 0.3 }}
-                    />
-                  )}
-              </AnimatePresence>
-            </TabsList>
-          </SmoothCorners>
-        </div>
+                </AnimatePresence>
+
+                {/* 右侧按钮 */}
+                <AnimatePresence>
+                  {scrollButtons &&
+                    !isGridAll &&
+                    showRightButton &&
+                    hasHoverDevice &&
+                    isTabAreaHovered && (
+                      <motion.div
+                        className={cn(
+                          "absolute inset-y-1 right-1 z-10 flex origin-right",
+                          isSm ? "w-6" : "w-8",
+                        )}
+                        initial={{ opacity: 0, scale: 0, x: 10 }}
+                        animate={{ opacity: 1, scale: 1, x: 0 }}
+                        exit={{ opacity: 0, scale: 0, x: 10 }}
+                        transition={{ duration: 0.15 }}
+                      >
+                        <SmoothCorners
+                          asChild
+                          radius={isSm ? 6 : 8}
+                          smoothing={0.7}
+                        >
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className={scrollButtonClass}
+                            onClick={() => scrollByDir("right")}
+                            aria-label={labels.scrollRight}
+                            title={labels.scrollRight}
+                          >
+                            <ChevronRight
+                              className={isSm ? "size-3" : "size-4"}
+                            />
+                          </Button>
+                        </SmoothCorners>
+                      </motion.div>
+                    )}
+                </AnimatePresence>
+
+                {/* 仅 scroller 层滚动 */}
+                <motion.div
+                  ref={scrollerRef}
+                  className={scrollerClass}
+                  style={{
+                    // 从标签栏起手也要能上下滑动页面，横向滚动链由 overscroll-x-contain 阻断
+                    touchAction: isGridAll ? undefined : "pan-x pan-y",
+                    maskImage: hasEdgeMask ? edgeMask : undefined,
+                    WebkitMaskImage: hasEdgeMask ? edgeMask : undefined,
+                  }}
+                >
+                  {/* 真正承载触发器的行 */}
+                  <div ref={rowRef} className={rowClass}>
+                    {items.map((item) => (
+                      <SmoothCorners
+                        key={item.value}
+                        asChild
+                        radius={sizeClasses.triggerRadius}
+                        smoothing={0.7}
+                      >
+                        <TabsTrigger
+                          value={item.value}
+                          disabled={item.disabled}
+                          className={triggerClass}
+                        >
+                          {/* layoutId 动画高亮底色 */}
+                          {animatedHighlight && value === item.value && (
+                            <SmoothCorners
+                              asChild
+                              radius={sizeClasses.triggerRadius}
+                              smoothing={0.7}
+                            >
+                              <motion.span
+                                layoutId={`${instanceId}-tab-highlight`}
+                                // 只在切换选项时重新测量，周围内容变高不会让底色漂移
+                                layoutDependency={value}
+                                className={cn(
+                                  "absolute inset-0 border border-foreground/15 bg-background dark:border-input dark:bg-input/30",
+                                  isSm
+                                    ? "shadow-xs shadow-black/10 dark:shadow-black/5"
+                                    : "shadow-sm",
+                                )}
+                                transition={{
+                                  type: "spring",
+                                  bounce: 0.15,
+                                  duration: 0.4,
+                                }}
+                              />
+                            </SmoothCorners>
+                          )}
+                          <span
+                            className={cn(
+                              "flex items-center max-w-full",
+                              isSm ? "gap-1.5" : "gap-2",
+                              animatedHighlight && "relative z-[1]",
+                            )}
+                          >
+                            {item.icon && (
+                              <span className="shrink-0">{item.icon}</span>
+                            )}
+                            <span className="truncate">{item.label}</span>
+                            {item.badge !== undefined && (
+                              <Badge
+                                variant="secondary"
+                                className={
+                                  isSm
+                                    ? "ml-0.5 h-3.5 min-w-[16px] px-0.5 text-[10px]"
+                                    : "ml-1 h-4 min-w-[20px] px-1 text-xs"
+                                }
+                              >
+                                {item.badge}
+                              </Badge>
+                            )}
+                          </span>
+                        </TabsTrigger>
+                      </SmoothCorners>
+                    ))}
+                  </div>
+                </motion.div>
+              </TabsList>
+            </SmoothCorners>
+          </div>
+        </MotionConfig>
 
         {children != null && <div className="mt-3">{children}</div>}
       </Tabs>
