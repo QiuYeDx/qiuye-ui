@@ -2761,9 +2761,9 @@ export const componentRegistry: ComponentRegistry = {
           {
             name: "onOpenAutoFocus",
             type: "(e: Event) => void",
-            description: "对话框打开时自动聚焦的回调",
+            description:
+              "对话框打开时自动聚焦的回调，默认把焦点放到弹窗容器上，按 Tab 直接进入弹窗内容",
             required: false,
-            default: "(e) => e.preventDefault()",
           },
           {
             name: "maxWidth",
@@ -2847,7 +2847,7 @@ export const componentRegistry: ComponentRegistry = {
         ],
       },
     ],
-    version: "1.0.1",
+    version: "1.0.2",
     author: "QiuYeDx",
     tags: ["dialog", "modal", "scrollable", "popup", "overlay", "shadcn"],
     cliName: "scrollable-dialog",

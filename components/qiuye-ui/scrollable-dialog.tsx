@@ -28,7 +28,8 @@ interface ScrollableDialogProps {
   /**
    * 对话框打开时的自动聚焦回调
    *
-   * 默认调用 `e.preventDefault()` 阻止自动聚焦行为
+   * 默认把焦点放到弹窗容器上：不会突出某个按钮，按 Tab 也会直接进入弹窗内容。
+   * 传入后由回调自行决定聚焦位置（配合 `e.preventDefault()`）。
    */
   onOpenAutoFocus?: (e: Event) => void;
   /**
@@ -83,6 +84,15 @@ interface ScrollableDialogFooterProps {
   className?: string;
 }
 
+/** 聚焦弹窗容器本身，避免高亮首个按钮，同时让键盘与读屏软件从弹窗开始 */
+function focusDialogContainer(event: Event) {
+  event.preventDefault();
+  const container = event.currentTarget;
+  if (container instanceof HTMLElement) {
+    container.focus({ preventScroll: true });
+  }
+}
+
 /**
  * 可滚动对话框容器组件
  *
@@ -116,20 +126,36 @@ function ScrollableDialog({
   children,
   className,
   contentClassName,
-  onOpenAutoFocus = (e) => e.preventDefault(),
+  onOpenAutoFocus = focusDialogContainer,
   maxWidth = "sm:max-w-md", 
   // ! 如果内容很宽, 需要手动设置 maxWidth 为合适的值
   // ! 如 "sm:max-w-[calc(100%-2rem)]" "sm:max-w-[600px] md:max-w-[728px] lg:max-w-4xl xl:max-w-5xl"等
 }: ScrollableDialogProps) {
+  // Radix 关闭时只会把焦点还给 DialogTrigger；本组件是受控的、没有 Trigger，
+  // 需要自己记住打开前的焦点。此时弹窗内容尚未挂载，不会误记到内部的 autoFocus 元素
+  const previousFocusRef = React.useRef<Element | null>(null);
+  React.useLayoutEffect(() => {
+    if (open) previousFocusRef.current = document.activeElement;
+  }, [open]);
+
+  const handleCloseAutoFocus = React.useCallback((event: Event) => {
+    const previous = previousFocusRef.current;
+    previousFocusRef.current = null;
+    if (!(previous instanceof HTMLElement) || !previous.isConnected) return;
+    event.preventDefault();
+    previous.focus({ preventScroll: true });
+  }, []);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={cn(
-          "p-0 max-h-[85vh] w-[calc(100vw-2rem)] sm:w-full grid grid-rows-[auto_1fr_auto] gap-0 overflow-hidden",
+          "p-0 max-h-[85vh] w-[calc(100vw-2rem)] sm:w-full grid grid-rows-[auto_1fr_auto] gap-0 overflow-hidden outline-none",
           maxWidth,
           contentClassName
         )}
         onOpenAutoFocus={onOpenAutoFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
       >
         <div className={cn("contents", className)}>{children}</div>
       </DialogContent>
@@ -169,6 +195,7 @@ function ScrollableDialogContent({
   horizontalScroll = false, // ! 是否启用横向滚动，默认 false, 内部有大的固定宽度元素时需要开启
 }: ScrollableDialogContentProps) {
   const containerRef = React.useRef<HTMLDivElement>(null);
+  const contentRef = React.useRef<HTMLDivElement>(null);
   const [showTopFade, setShowTopFade] = React.useState(false);
   const [showBottomFade, setShowBottomFade] = React.useState(false);
 
@@ -208,11 +235,12 @@ function ScrollableDialogContent({
     // 初始检查
     checkScrollAffordance();
 
-    // 监听尺寸变化
+    // 同时监听视口与内容：内容增减时视口尺寸不变，只看视口会漏掉
     const ro = new ResizeObserver(() => {
       checkScrollAffordance();
     });
     ro.observe(viewport);
+    if (contentRef.current) ro.observe(contentRef.current);
 
     return () => {
       viewport.removeEventListener("scroll", onScroll);
@@ -232,12 +260,12 @@ function ScrollableDialogContent({
       )}
     >
       <div
+        ref={contentRef}
         className={cn(
           "px-4 py-4 w-full min-w-0",
           horizontalScroll ? "min-w-max" : "max-w-full overflow-x-hidden"
         )}
       >
-      {/* <div className={cn("px-4 py-4 w-full")}> */}
         {children}
       </div>
 
