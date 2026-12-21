@@ -337,6 +337,36 @@ function ColorFill({
 }
 
 /* ────────────────────────────────────────────────────────────── */
+/*  键盘操作                                                       */
+/* ────────────────────────────────────────────────────────────── */
+
+/** 按住 Shift 或使用 PageUp / PageDown 时的步长 */
+const LARGE_STEP = 10;
+
+const SLIDER_FOCUS_RING =
+  "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover";
+
+/**
+ * 键盘调整的收尾：长按方向键会连续触发 keydown，
+ * 松开按键或失焦时才算一次完整的调整
+ */
+function useKeyboardChangeEnd(onChangeEnd: () => void) {
+  const pending = useRef(false);
+
+  const markPending = useCallback(() => {
+    pending.current = true;
+  }, []);
+
+  const flush = useCallback(() => {
+    if (!pending.current) return;
+    pending.current = false;
+    onChangeEnd();
+  }, [onChangeEnd]);
+
+  return { markPending, flush };
+}
+
+/* ────────────────────────────────────────────────────────────── */
 /*  内部子组件：SV 面板                                             */
 /* ────────────────────────────────────────────────────────────── */
 
@@ -345,6 +375,9 @@ interface SvPanelProps {
   width: number;
   height: number;
   onChange: (s: number, v: number) => void;
+  onChangeEnd: () => void;
+  label: string;
+  valueText: string;
   smoothCorners: boolean;
   smoothCornerSmoothing: number;
 }
@@ -354,11 +387,55 @@ function SvPanel({
   width,
   height,
   onChange,
+  onChangeEnd,
+  label,
+  valueText,
   smoothCorners,
   smoothCornerSmoothing,
 }: SvPanelProps) {
   const ref = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
+  const { markPending, flush } = useKeyboardChangeEnd(onChangeEnd);
+
+  // 左右调整饱和度，上下调整亮度，与指示点在面板中的移动方向一致
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      const step = e.shiftKey ? LARGE_STEP : 1;
+      let { s, v } = hsv;
+      switch (e.key) {
+        case "ArrowLeft":
+          s -= step;
+          break;
+        case "ArrowRight":
+          s += step;
+          break;
+        case "ArrowUp":
+          v += step;
+          break;
+        case "ArrowDown":
+          v -= step;
+          break;
+        case "PageUp":
+          v += LARGE_STEP;
+          break;
+        case "PageDown":
+          v -= LARGE_STEP;
+          break;
+        case "Home":
+          s = 0;
+          break;
+        case "End":
+          s = 100;
+          break;
+        default:
+          return;
+      }
+      e.preventDefault();
+      markPending();
+      onChange(clampPercent(s), clampPercent(v));
+    },
+    [hsv, markPending, onChange],
+  );
 
   const update = useCallback(
     (clientX: number, clientY: number) => {
@@ -378,7 +455,11 @@ function SvPanel({
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
+      // 阻止拖动选中文字；默认聚焦也随之取消，需要手动补上，之后可直接用方向键微调
       e.preventDefault();
+      if (e.currentTarget instanceof HTMLElement) {
+        e.currentTarget.focus({ preventScroll: true });
+      }
       dragging.current = true;
       e.currentTarget.setPointerCapture(e.pointerId);
       update(e.clientX, e.clientY);
@@ -394,12 +475,18 @@ function SvPanel({
     [update],
   );
 
-  const handlePointerEnd = useCallback((e: React.PointerEvent) => {
-    dragging.current = false;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-  }, []);
+  // pointerup 后还会触发 lostpointercapture，只在第一次结束时上报
+  const handlePointerEnd = useCallback(
+    (e: React.PointerEvent) => {
+      if (!dragging.current) return;
+      dragging.current = false;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      onChangeEnd();
+    },
+    [onChangeEnd],
+  );
 
   const hueColor = hsvToHex(hsv.h, 100, 100);
 
@@ -412,7 +499,17 @@ function SvPanel({
     >
       <div
         ref={ref}
-        className="relative cursor-crosshair overflow-hidden rounded-[7px] touch-none"
+        role="slider"
+        tabIndex={0}
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={clampPercent(hsv.s)}
+        aria-valuetext={valueText}
+        className={cn(
+          "relative cursor-crosshair overflow-hidden rounded-[7px] touch-none",
+          SLIDER_FOCUS_RING,
+        )}
         style={{
           width,
           height,
@@ -423,6 +520,9 @@ function SvPanel({
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
         onLostPointerCapture={handlePointerEnd}
+        onKeyDown={handleKeyDown}
+        onKeyUp={flush}
+        onBlur={flush}
       >
         <HairlineOverlay />
         <div
@@ -444,23 +544,67 @@ function SvPanel({
 /* ────────────────────────────────────────────────────────────── */
 
 interface ChannelSliderProps {
-  /** 当前位置，0..1 */
+  /** 当前值，范围 0..max */
   value: number;
+  max: number;
   width: number;
   trackStyle: React.CSSProperties;
   checkerboard?: boolean;
-  onChange: (fraction: number) => void;
+  onChange: (value: number) => void;
+  onChangeEnd: () => void;
+  label: string;
+  valueText: string;
 }
 
 function ChannelSlider({
   value,
+  max,
   width,
   trackStyle,
   checkerboard = false,
   onChange,
+  onChangeEnd,
+  label,
+  valueText,
 }: ChannelSliderProps) {
   const ref = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
+  const { markPending, flush } = useKeyboardChangeEnd(onChangeEnd);
+
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      const step = e.shiftKey ? LARGE_STEP : 1;
+      let next = value;
+      switch (e.key) {
+        case "ArrowLeft":
+        case "ArrowDown":
+          next -= step;
+          break;
+        case "ArrowRight":
+        case "ArrowUp":
+          next += step;
+          break;
+        case "PageDown":
+          next -= LARGE_STEP;
+          break;
+        case "PageUp":
+          next += LARGE_STEP;
+          break;
+        case "Home":
+          next = 0;
+          break;
+        case "End":
+          next = max;
+          break;
+        default:
+          return;
+      }
+      e.preventDefault();
+      markPending();
+      onChange(Math.round(clamp(next, 0, max)));
+    },
+    [markPending, max, onChange, value],
+  );
 
   // 滑块与滑条等高，圆心在两端各内缩半个滑条高度，到头时与胶囊端部同心
   const update = useCallback(
@@ -470,14 +614,23 @@ function ChannelSlider({
       const rect = el.getBoundingClientRect();
       const travel = rect.width - SLIDER_HEIGHT;
       if (travel <= 0) return;
-      onChange(clamp((clientX - rect.left - SLIDER_HEIGHT / 2) / travel, 0, 1));
+      const fraction = clamp(
+        (clientX - rect.left - SLIDER_HEIGHT / 2) / travel,
+        0,
+        1,
+      );
+      onChange(Math.round(fraction * max));
     },
-    [onChange],
+    [max, onChange],
   );
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
+      // 阻止拖动选中文字；默认聚焦也随之取消，需要手动补上，之后可直接用方向键微调
       e.preventDefault();
+      if (e.currentTarget instanceof HTMLElement) {
+        e.currentTarget.focus({ preventScroll: true });
+      }
       dragging.current = true;
       e.currentTarget.setPointerCapture(e.pointerId);
       update(e.clientX);
@@ -493,23 +646,42 @@ function ChannelSlider({
     [update],
   );
 
-  const handlePointerEnd = useCallback((e: React.PointerEvent) => {
-    dragging.current = false;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-  }, []);
+  // pointerup 后还会触发 lostpointercapture，只在第一次结束时上报
+  const handlePointerEnd = useCallback(
+    (e: React.PointerEvent) => {
+      if (!dragging.current) return;
+      dragging.current = false;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      onChangeEnd();
+    },
+    [onChangeEnd],
+  );
 
   return (
     <div
       ref={ref}
-      className="relative cursor-pointer touch-none"
+      role="slider"
+      tabIndex={0}
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      aria-valuetext={valueText}
+      className={cn(
+        "relative cursor-pointer rounded-full touch-none",
+        SLIDER_FOCUS_RING,
+      )}
       style={{ width, height: SLIDER_HEIGHT }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerEnd}
       onPointerCancel={handlePointerEnd}
       onLostPointerCapture={handlePointerEnd}
+      onKeyDown={handleKeyDown}
+      onKeyUp={flush}
+      onBlur={flush}
     >
       <div className="absolute inset-0 overflow-hidden rounded-full">
         {checkerboard && (
@@ -521,7 +693,7 @@ function ChannelSlider({
       <div
         className="pointer-events-none absolute top-0 rounded-full border-2 border-white shadow-[0_0_0_1px_rgb(0_0_0/0.2),0_1px_3px_rgb(0_0_0/0.3)]"
         style={{
-          left: `calc(${clamp(value, 0, 1)} * (100% - ${SLIDER_HEIGHT}px))`,
+          left: `calc(${clamp(value / max, 0, 1)} * (100% - ${SLIDER_HEIGHT}px))`,
           width: SLIDER_HEIGHT,
           height: SLIDER_HEIGHT,
         }}
@@ -594,6 +766,8 @@ interface ColorPickerPanelProps {
   showAlpha: boolean;
   alpha: number;
   onAlphaChange: (alpha: number) => void;
+  /** 一次连续调整结束（松手、松开按键、确认透明度输入） */
+  onChangeEnd: () => void;
   panelWidth: number;
   panelHeight: number;
   smoothCorners: boolean;
@@ -613,6 +787,7 @@ function ColorPickerPanel({
   showAlpha,
   alpha,
   onAlphaChange,
+  onChangeEnd,
   panelWidth,
   panelHeight,
   smoothCorners,
@@ -648,9 +823,10 @@ function ColorPickerPanel({
       setAlphaInput(String(validated));
       if (validated !== alpha) {
         onAlphaChange(validated);
+        onChangeEnd();
       }
     },
-    [alpha, onAlphaChange],
+    [alpha, onAlphaChange, onChangeEnd],
   );
 
   const handleSvChange = useCallback(
@@ -696,24 +872,38 @@ function ColorPickerPanel({
           width={panelWidth}
           height={panelHeight}
           onChange={handleSvChange}
+          onChangeEnd={onChangeEnd}
+          label={labels.saturationBrightness}
+          valueText={labels.saturationBrightnessValue(
+            clampPercent(hsv.s),
+            clampPercent(hsv.v),
+          )}
           smoothCorners={smoothCorners}
           smoothCornerSmoothing={smoothCornerSmoothing}
         />
         <ChannelSlider
-          value={clampHue(hsv.h) / 360}
+          value={clampHue(hsv.h)}
+          max={360}
           width={panelWidth}
           trackStyle={HUE_TRACK_STYLE}
-          onChange={(fraction) => handleHueChange(clampHue(fraction * 360))}
+          onChange={handleHueChange}
+          onChangeEnd={onChangeEnd}
+          label={labels.hue}
+          valueText={`${clampHue(hsv.h)}°`}
         />
         {showAlpha && (
           <ChannelSlider
-            value={clamp(alpha, 0, 100) / 100}
+            value={clampAlpha(alpha)}
+            max={100}
             width={panelWidth}
             trackStyle={{
               backgroundImage: `linear-gradient(to right, transparent, ${hsvToHex(hsv.h, hsv.s, hsv.v)})`,
             }}
             checkerboard
-            onChange={(fraction) => onAlphaChange(clampAlpha(fraction * 100))}
+            onChange={onAlphaChange}
+            onChangeEnd={onChangeEnd}
+            label={labels.alpha}
+            valueText={`${clampAlpha(alpha)}%`}
           />
         )}
       </div>
@@ -743,6 +933,7 @@ function ColorPickerPanel({
               onKeyDown={(e) => e.key === "Enter" && applyHex(hexInput)}
               onBlur={() => applyHex(hexInput)}
               placeholder="#000000"
+              aria-label={labels.hex}
               maxLength={7}
               spellCheck={false}
               className="h-8 rounded-[7px] font-mono text-xs uppercase"
@@ -762,6 +953,7 @@ function ColorPickerPanel({
                   onKeyDown={(e) => e.key === "Enter" && applyAlpha(alphaInput)}
                   onBlur={() => applyAlpha(alphaInput)}
                   inputMode="numeric"
+                  aria-label={labels.alpha}
                   className="h-8 rounded-[7px] pr-5 pl-2 text-right font-mono text-xs"
                 />
               </SmoothCorners>
@@ -816,6 +1008,13 @@ export interface ColorPickerProps {
    */
   onChange?: (color: string) => void;
   /**
+   * 一次选色完成时的回调，返回格式与 `onChange` 相同
+   *
+   * 拖动期间 `onChange` 会连续触发，本回调只在松手、松开方向键、
+   * 点击色卡或确认输入后触发一次，适合用来保存或写入撤销记录
+   */
+  onChangeEnd?: (color: string) => void;
+  /**
    * 是否显示透明度（Alpha）选择
    * - 开启后面板底部增加透明度滑条及百分比输入
    * - `onChange` 返回值变为 8 位十六进制格式（`#RRGGBBAA`）
@@ -828,7 +1027,7 @@ export interface ColorPickerProps {
    */
   presetColors?: string[] | false;
   /**
-   * 是否显示最近使用的颜色
+   * 是否显示最近使用的颜色，只在一次选色完成后记录
    * @default true
    */
   showRecent?: boolean;
@@ -907,6 +1106,16 @@ export interface ColorPickerLabels {
   recent: string;
   /** popover 触发器的无障碍标签，参数为当前输出的颜色值 */
   trigger: (color: string) => string;
+  /** 饱和度/亮度面板的无障碍标签 */
+  saturationBrightness: string;
+  /** 饱和度/亮度面板当前值的播报文案，参数均为 0–100 的百分比 */
+  saturationBrightnessValue: (saturation: number, brightness: number) => string;
+  /** 色相滑条的无障碍标签 */
+  hue: string;
+  /** 透明度滑条与透明度输入框的无障碍标签 */
+  alpha: string;
+  /** 十六进制输入框的无障碍标签 */
+  hex: string;
 }
 
 /** ColorPicker 默认界面文案 */
@@ -914,13 +1123,20 @@ export const DEFAULT_COLOR_PICKER_LABELS: ColorPickerLabels = {
   presets: "预设",
   recent: "最近使用",
   trigger: (color) => `当前颜色 ${color}`,
+  saturationBrightness: "饱和度与亮度",
+  saturationBrightnessValue: (saturation, brightness) =>
+    `饱和度 ${saturation}%，亮度 ${brightness}%`,
+  hue: "色相",
+  alpha: "透明度",
+  hex: "十六进制颜色值",
 };
 
 /**
  * ColorPicker — 通用取色器组件
  *
  * 基于 HSV 色彩模型的完整取色器：
- * - 饱和度/亮度（SV）面板 + 色相条拖拽选色，支持鼠标与触屏
+ * - 饱和度/亮度（SV）面板 + 色相条拖拽选色，支持鼠标、触屏与键盘
+ *   （方向键微调，按住 Shift 或使用 PageUp / PageDown 加大步长）
  * - 可选透明度（Alpha）滑条，支持百分比输入与棋盘格预览
  * - 十六进制颜色输入框（支持 3 位简写自动补全）
  * - 内置 40 色预设色卡，支持自定义或隐藏
@@ -947,6 +1163,7 @@ export function ColorPicker({
   value: controlledValue,
   defaultValue = "#000000",
   onChange,
+  onChangeEnd,
   showAlpha = false,
   presetColors = DEFAULT_PRESET_COLORS,
   showRecent = true,
@@ -1007,37 +1224,46 @@ export function ColorPicker({
     setAlpha(newAlpha);
   }, [showAlpha, isControlled, controlledValue]);
 
-  const commitColor = useCallback(
+  // 最近一次输出的颜色。拖动结束时直接读取，不依赖受控值是否已经回传
+  const latestRef = useRef({ hex: color, alpha });
+
+  const emitColor = useCallback(
     (hex: string, currentAlpha: number = alpha) => {
       const upper = hex.toUpperCase();
       if (!isControlled) setInternal(upper);
       const output = showAlpha ? buildHexWithAlpha(upper, currentAlpha) : upper;
+      latestRef.current = { hex: upper, alpha: currentAlpha };
       onChange?.(output);
-      setRecentColors((prev) => {
-        const next = [upper, ...prev.filter((c) => c !== upper)];
-        return next.slice(0, maxRecentColors);
-      });
     },
-    [isControlled, onChange, maxRecentColors, showAlpha, alpha],
+    [isControlled, onChange, showAlpha, alpha],
   );
+
+  // 只在一次选色完成时记录，拖动途中的颜色不进入“最近使用”
+  const handleChangeEnd = useCallback(() => {
+    const { hex, alpha: latestAlpha } = latestRef.current;
+    setRecentColors((prev) =>
+      [hex, ...prev.filter((c) => c !== hex)].slice(0, maxRecentColors),
+    );
+    onChangeEnd?.(showAlpha ? buildHexWithAlpha(hex, latestAlpha) : hex);
+  }, [maxRecentColors, onChangeEnd, showAlpha]);
 
   const handleHsvChange = useCallback(
     (next: HSV) => {
       const sanitized = sanitizeHsv(next);
       setHsv(sanitized);
       const hex = hsvToHex(sanitized.h, sanitized.s, sanitized.v);
-      commitColor(hex);
+      emitColor(hex);
     },
-    [commitColor],
+    [emitColor],
   );
 
   const handleAlphaChange = useCallback(
     (newAlpha: number) => {
       const clamped = clampAlpha(newAlpha);
       setAlpha(clamped);
-      commitColor(color, clamped);
+      emitColor(color, clamped);
     },
-    [color, commitColor],
+    [color, emitColor],
   );
 
   const handleColorSelect = useCallback(
@@ -1047,9 +1273,10 @@ export function ColorPicker({
       if (parsed) {
         setHsv((prev) => preserveHueForAchromatic(parsed, prev.h));
       }
-      commitColor(normalized);
+      emitColor(normalized);
+      handleChangeEnd();
     },
-    [color, commitColor],
+    [color, emitColor, handleChangeEnd],
   );
 
   const panel = (
@@ -1065,6 +1292,7 @@ export function ColorPicker({
       showAlpha={showAlpha}
       alpha={alpha}
       onAlphaChange={handleAlphaChange}
+      onChangeEnd={handleChangeEnd}
       panelWidth={panelWidth}
       panelHeight={panelHeight}
       smoothCorners={smoothCorners}
@@ -1133,7 +1361,13 @@ export function ColorPicker({
         <PopoverContent
           className={cn("w-auto rounded-[17px] p-2.5", contentClassName)}
           align="start"
-          onOpenAutoFocus={(e) => e.preventDefault()}
+          // 焦点放在弹层容器上：不高亮某个控件，按 Tab 直接进入面板
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            if (e.currentTarget instanceof HTMLElement) {
+              e.currentTarget.focus({ preventScroll: true });
+            }
+          }}
         >
           {panel}
         </PopoverContent>

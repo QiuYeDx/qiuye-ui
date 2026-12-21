@@ -4218,6 +4218,13 @@ export const componentRegistry: ComponentRegistry = {
         required: false,
       },
       {
+        name: "onChangeEnd",
+        type: "(color: string) => void",
+        description:
+          "一次选色完成时的回调（松手、松开方向键、点击色卡或确认输入），返回格式与 onChange 相同，适合用来保存",
+        required: false,
+      },
+      {
         name: "showAlpha",
         type: "boolean",
         description:
@@ -4235,7 +4242,7 @@ export const componentRegistry: ComponentRegistry = {
       {
         name: "showRecent",
         type: "boolean",
-        description: "是否显示最近使用的颜色",
+        description: "是否显示最近使用的颜色，只在一次选色完成后记录",
         required: false,
         default: "true",
       },
@@ -4320,7 +4327,7 @@ export const componentRegistry: ComponentRegistry = {
         name: "labels",
         type: "Partial<ColorPickerLabels>",
         description:
-          "界面文案（用于国际化）：presets、recent、trigger(color)；未传入的字段使用 DEFAULT_COLOR_PICKER_LABELS",
+          "界面文案（用于国际化）：presets、recent、trigger(color)、saturationBrightness、saturationBrightnessValue(saturation, brightness)、hue、alpha、hex；未传入的字段使用 DEFAULT_COLOR_PICKER_LABELS",
         required: false,
       },
       {
@@ -4330,7 +4337,7 @@ export const componentRegistry: ComponentRegistry = {
         required: false,
       },
     ],
-    version: "1.1.0",
+    version: "1.2.0",
     author: "QiuYeDx",
     tags: [
       "color",
