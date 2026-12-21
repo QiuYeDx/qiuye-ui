@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { Check, Copy } from "lucide-react";
 import { DualStateToggle } from "@/components/qiuye-ui/dual-state-toggle";
@@ -118,6 +118,9 @@ function getLanguageDisplayName(language: string): string | null {
 // CodeBlockPanel 组件
 // ============================================
 
+/** 复制成功提示的停留时长（毫秒） */
+const COPIED_DURATION = 2000;
+
 /** CodeBlockPanel 的界面文案 */
 export interface CodeBlockPanelLabels {
   /** 复制按钮的提示与无障碍标签（未复制状态） */
@@ -223,19 +226,25 @@ export function CodeBlockPanel({
   const [copied, setCopied] = useState(false);
   const labels = { ...DEFAULT_CODE_BLOCK_PANEL_LABELS, ...labelsProp };
 
-  const handleCopyToggle = useCallback(
-    async (newActive: boolean) => {
-      if (!newActive || !code) return;
-      try {
-        await navigator.clipboard.writeText(code);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-      } catch {
-        // 静默失败（如不支持 Clipboard API 时）
-      }
-    },
-    [code],
-  );
+  const resetTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(resetTimerRef.current), []);
+
+  // 提示期间再次点击会重新复制，并从这次点击开始重新计时
+  const handleCopy = useCallback(async () => {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = window.setTimeout(
+        () => setCopied(false),
+        COPIED_DURATION,
+      );
+    } catch {
+      // 静默失败（如不支持 Clipboard API 时）
+    }
+  }, [code]);
 
   const hasCopyButton = showCopyButton && !!code;
 
@@ -293,7 +302,7 @@ export function CodeBlockPanel({
             {hasCopyButton && (
               <DualStateToggle
                 active={copied}
-                onToggle={handleCopyToggle}
+                onToggle={handleCopy}
                 activeIcon={<Check className="cbp-check" strokeWidth={2} />}
                 inactiveIcon={<Copy strokeWidth={1.5} />}
                 effect="scale"

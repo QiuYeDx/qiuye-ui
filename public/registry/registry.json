@@ -90,6 +90,7 @@
       "author": "QiuYeDx <me@qiuyedx.com>",
       "dependencies": [
         "prism-react-renderer",
+        "refractor",
         "motion",
         "lucide-react"
       ],
@@ -98,6 +99,11 @@
         "@qiuye-ui/dual-state-toggle"
       ],
       "files": [
+        {
+          "path": "components/qiuye-ui/code-block/code-block-languages.ts",
+          "type": "registry:component",
+          "target": "components/qiuye-ui/code-block/code-block-languages.ts"
+        },
         {
           "path": "components/qiuye-ui/code-block/code-block-panel.tsx",
           "type": "registry:component",

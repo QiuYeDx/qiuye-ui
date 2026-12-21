@@ -3695,7 +3695,12 @@ export const componentRegistry: ComponentRegistry = {
     description:
       "通用代码块显示组件：基于 prism-react-renderer 的语法高亮，7 套内置配色主题（浅/深色变体）+ 自定义主题支持，支持折叠、滚动、自适应高度三种显示模式，Diff 高亮模式（绿色/红色行背景 + 左侧指示条），行高亮标记（淡蓝色背景标记指定行），行号 sticky 固定，自带完整样式。含 CodeBlockPanel 外层容器面板（仿 Tailwind CSS 官网风格），支持文件名标签与复制按钮。",
     category: "内容与媒体",
-    dependencies: ["prism-react-renderer", "motion", "lucide-react"],
+    dependencies: [
+      "prism-react-renderer",
+      "refractor",
+      "motion",
+      "lucide-react",
+    ],
     files: {
       component: "components/qiuye-ui/code-block/code-block.tsx",
       demo: "components/qiuye-ui/demos/code-block-demo.tsx",
@@ -3713,7 +3718,8 @@ export const componentRegistry: ComponentRegistry = {
           {
             name: "language",
             type: "string",
-            description: "编程语言（用于语法高亮）",
+            description:
+              "编程语言（用于语法高亮）。除 prism-react-renderer 内置语言外，另补充 bash / shell、diff、scss、less、java、ruby、php、csharp、dart、r、lua、dockerfile、toml、ini；vue / svelte 按 HTML 高亮",
             required: false,
             default: '"plaintext"',
           },
@@ -3781,6 +3787,14 @@ export const componentRegistry: ComponentRegistry = {
               '是否在折叠后跳转时显示聚光灯阴影效果（displayMode="collapse" 时生效）',
             required: false,
             default: "true",
+          },
+          {
+            name: "collapseScrollOffset",
+            type: "number | string",
+            description:
+              '收起后代码块与滚动容器顶部保留的距离（displayMode="collapse" 时生效），用于避开固定导航栏',
+            required: false,
+            default: "96",
           },
           {
             name: "noShadow",
@@ -3878,7 +3892,7 @@ export const componentRegistry: ComponentRegistry = {
         ],
       },
     ],
-    version: "1.0.0",
+    version: "1.1.0",
     author: "QiuYeDx",
     tags: [
       "code",
