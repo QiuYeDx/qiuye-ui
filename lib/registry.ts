@@ -4071,6 +4071,7 @@ export const componentRegistry: ComponentRegistry = {
       "lucide-react",
       "next-themes",
       "prism-react-renderer",
+      "radix-ui",
     ],
     files: {
       component: "components/qiuye-ui/markdown-renderer/markdown-renderer.tsx",
@@ -4215,7 +4216,7 @@ export const componentRegistry: ComponentRegistry = {
         ],
       },
     ],
-    version: "1.0.2",
+    version: "1.1.0",
     author: "QiuYeDx",
     tags: [
       "markdown",

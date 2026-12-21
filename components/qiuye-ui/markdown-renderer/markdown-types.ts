@@ -184,7 +184,11 @@ export interface MarkdownPresetConfig {
   createComponents?: (ctx: MarkdownPresetComponentContext) => Components;
 }
 
-/** Markdown 预设组件映射工厂的上下文 */
+/**
+ * Markdown 预设组件映射工厂的上下文
+ *
+ * 工厂只会执行一次，字段始终返回最新值，需要在组件渲染时读取，不要提前解构
+ */
 export interface MarkdownPresetComponentContext {
   /** 当前主题是否为暗色的 ref，避免 components 闭包滞后 */
   isDarkRef: React.RefObject<boolean>;

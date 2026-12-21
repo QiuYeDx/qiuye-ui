@@ -2,10 +2,6 @@
 
 import type { Components } from "react-markdown";
 import {
-  CodeBlock,
-  CodeBlockPanel,
-} from "@/components/qiuye-ui/code-block";
-import {
   TableHeader,
   TableBody,
   TableRow,
@@ -17,6 +13,7 @@ import { parseWidgetFence } from "@/lib/markdown/parse-widget-fence";
 import { sanitizeUrl } from "@/lib/markdown/sanitize-url";
 import { isUrlAllowed, getSafeLinkProps } from "@/lib/markdown/link-policy";
 import { MarkdownWidgetRenderer } from "../MarkdownWidgetRenderer";
+import { MarkdownCodeBlock } from "../MarkdownCodeBlock";
 import { MarkdownPre } from "../MarkdownPre";
 import { MarkdownTableContainer } from "../MarkdownTableContainer";
 import type {
@@ -27,16 +24,7 @@ import type {
 const LANGUAGE_CLASS_RE = /(?:^|\s)language-([^\s]+)/;
 
 function createChatComponents(ctx: MarkdownPresetComponentContext): Components {
-  const {
-    isDarkRef,
-    getHeadingId,
-    codeBlock,
-    widgetRegistry,
-    widgetContext,
-    securityProfile,
-    labels,
-  } = ctx;
-
+  // ctx 的字段始终是最新值，必须在渲染时读取，不能提前解构
   return {
     code: ({ className, children, ...props }) => {
       const match = LANGUAGE_CLASS_RE.exec(className || "");
@@ -58,7 +46,7 @@ function createChatComponents(ctx: MarkdownPresetComponentContext): Components {
       const rawCode = String(children);
 
       if (
-        widgetRegistry &&
+        ctx.widgetRegistry &&
         (language === "qv-widget" || language?.startsWith("qv:"))
       ) {
         const invocation = parseWidgetFence(language, meta, rawCode);
@@ -66,8 +54,8 @@ function createChatComponents(ctx: MarkdownPresetComponentContext): Components {
           return (
             <MarkdownWidgetRenderer
               invocation={invocation}
-              registry={widgetRegistry}
-              context={widgetContext ?? {}}
+              registry={ctx.widgetRegistry}
+              context={ctx.widgetContext ?? {}}
             />
           );
         }
@@ -75,59 +63,39 @@ function createChatComponents(ctx: MarkdownPresetComponentContext): Components {
 
       if (language === "mermaid") {
         return (
-          <CodeBlockPanel
+          <MarkdownCodeBlock
             className="my-3"
             filename="mermaid"
             language="mermaid"
             code={rawCode}
-            isDark={isDarkRef.current}
-            colorTheme={codeBlock.colorTheme}
-            labels={labels.codeBlockPanel}
-          >
-            <CodeBlock
-              language="mermaid"
-              isDark={isDarkRef.current}
-              colorTheme={codeBlock.colorTheme}
-              customTheme={codeBlock.customTheme}
-              displayMode="scroll"
-              maxHeight="200px"
-              stickyLineNumbers={false}
-              noShadow
-              labels={labels.codeBlock}
-            >
-              {rawCode}
-            </CodeBlock>
-          </CodeBlockPanel>
+            isDark={ctx.isDarkRef.current}
+            colorTheme={ctx.codeBlock.colorTheme}
+            customTheme={ctx.codeBlock.customTheme}
+            displayMode="scroll"
+            maxHeight="200px"
+            stickyLineNumbers={false}
+            labels={ctx.labels}
+          />
         );
       }
 
       return (
-        <CodeBlockPanel
+        <MarkdownCodeBlock
           className="my-3"
           filename={title}
           language={language}
           code={rawCode}
-          isDark={isDarkRef.current}
-          colorTheme={codeBlock.colorTheme}
-          labels={labels.codeBlockPanel}
-        >
-          <CodeBlock
-            language={language}
-            isDark={isDarkRef.current}
-            colorTheme={codeBlock.colorTheme}
-            customTheme={codeBlock.customTheme}
-            displayMode={codeBlock.displayMode ?? "scroll"}
-            maxLines={codeBlock.maxLines}
-            maxHeight={codeBlock.maxHeight ?? "240px"}
-            stickyLineNumbers={codeBlock.stickyLineNumbers ?? false}
-            highlightLines={highlightLines}
-            noShadow
-            labels={labels.codeBlock}
-            showLineNumbers={12}
-          >
-            {rawCode}
-          </CodeBlock>
-        </CodeBlockPanel>
+          isDark={ctx.isDarkRef.current}
+          colorTheme={ctx.codeBlock.colorTheme}
+          customTheme={ctx.codeBlock.customTheme}
+          displayMode={ctx.codeBlock.displayMode ?? "scroll"}
+          maxLines={ctx.codeBlock.maxLines}
+          maxHeight={ctx.codeBlock.maxHeight ?? "240px"}
+          stickyLineNumbers={ctx.codeBlock.stickyLineNumbers ?? false}
+          highlightLines={highlightLines}
+          showLineNumbers={12}
+          labels={ctx.labels}
+        />
       );
     },
 
@@ -135,7 +103,7 @@ function createChatComponents(ctx: MarkdownPresetComponentContext): Components {
 
     h1: ({ node, children, ...props }) => {
       const text = String(children);
-      const id = getHeadingId(text, node);
+      const id = ctx.getHeadingId(text, node);
       return (
         <h1
           id={id}
@@ -148,7 +116,7 @@ function createChatComponents(ctx: MarkdownPresetComponentContext): Components {
     },
     h2: ({ node, children, ...props }) => {
       const text = String(children);
-      const id = getHeadingId(text, node);
+      const id = ctx.getHeadingId(text, node);
       return (
         <h2
           id={id}
@@ -161,7 +129,7 @@ function createChatComponents(ctx: MarkdownPresetComponentContext): Components {
     },
     h3: ({ node, children, ...props }) => {
       const text = String(children);
-      const id = getHeadingId(text, node);
+      const id = ctx.getHeadingId(text, node);
       return (
         <h3
           id={id}
@@ -174,7 +142,7 @@ function createChatComponents(ctx: MarkdownPresetComponentContext): Components {
     },
     h4: ({ node, children, ...props }) => {
       const text = String(children);
-      const id = getHeadingId(text, node);
+      const id = ctx.getHeadingId(text, node);
       return (
         <h4
           id={id}
@@ -194,11 +162,11 @@ function createChatComponents(ctx: MarkdownPresetComponentContext): Components {
 
     a: ({ children, href, ...props }) => {
       const safeHref = sanitizeUrl(href);
-      if (!isUrlAllowed(safeHref, securityProfile)) {
+      if (!isUrlAllowed(safeHref, ctx.securityProfile)) {
         return <span {...props}>{children}</span>;
       }
 
-      const linkProps = getSafeLinkProps(safeHref, securityProfile);
+      const linkProps = getSafeLinkProps(safeHref, ctx.securityProfile);
       return (
         <a
           href={safeHref}

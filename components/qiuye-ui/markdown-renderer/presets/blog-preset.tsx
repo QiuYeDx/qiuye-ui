@@ -3,10 +3,6 @@
 import type { Components } from "react-markdown";
 import { ImageViewer } from "@/components/qiuye-ui/image-viewer";
 import {
-  CodeBlock,
-  CodeBlockPanel,
-} from "@/components/qiuye-ui/code-block";
-import {
   TableHeader,
   TableBody,
   TableRow,
@@ -16,6 +12,7 @@ import {
 import { getSafeLinkProps } from "@/lib/markdown/link-policy";
 import { parseCodeBlockMeta } from "@/lib/markdown/parse-code-block-meta";
 import { MermaidBlock } from "../blocks/MermaidBlock";
+import { MarkdownCodeBlock } from "../MarkdownCodeBlock";
 import { MarkdownPre } from "../MarkdownPre";
 import { MarkdownTableContainer } from "../MarkdownTableContainer";
 import type {
@@ -28,16 +25,7 @@ import { MarkdownWidgetRenderer } from "../MarkdownWidgetRenderer";
 const LANGUAGE_CLASS_RE = /(?:^|\s)language-([^\s]+)/;
 
 function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
-  const {
-    isDarkRef,
-    getHeadingId,
-    codeBlock,
-    widgetRegistry,
-    widgetContext,
-    securityProfile,
-    labels,
-  } = ctx;
-
+  // ctx 的字段始终是最新值，必须在渲染时读取，不能提前解构
   return {
     code: ({ className, children, ...props }) => {
       const match = LANGUAGE_CLASS_RE.exec(className || "");
@@ -60,7 +48,7 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
 
       // Widget 代码块识别
       if (
-        widgetRegistry &&
+        ctx.widgetRegistry &&
         (language === "qv-widget" || language?.startsWith("qv:"))
       ) {
         const invocation = parseWidgetFence(language, meta, rawCode);
@@ -68,8 +56,8 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
           return (
             <MarkdownWidgetRenderer
               invocation={invocation}
-              registry={widgetRegistry}
-              context={widgetContext ?? {}}
+              registry={ctx.widgetRegistry}
+              context={ctx.widgetContext ?? {}}
             />
           );
         }
@@ -78,11 +66,11 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
       if (language === "mermaid") {
         return (
           <MermaidBlock
-            stickyLineNumbers={codeBlock.stickyLineNumbers}
-            colorTheme={codeBlock.colorTheme}
-            customTheme={codeBlock.customTheme}
-            showContainerShadow={codeBlock.mermaidShowShadow}
-            labels={labels.mermaid}
+            stickyLineNumbers={ctx.codeBlock.stickyLineNumbers}
+            colorTheme={ctx.codeBlock.colorTheme}
+            customTheme={ctx.codeBlock.customTheme}
+            showContainerShadow={ctx.codeBlock.mermaidShowShadow}
+            labels={ctx.labels.mermaid}
           >
             {rawCode}
           </MermaidBlock>
@@ -90,32 +78,22 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
       }
 
       return (
-        <CodeBlockPanel
+        <MarkdownCodeBlock
           className="my-6 sm:my-8"
           filename={title}
           language={language}
           code={rawCode}
-          isDark={isDarkRef.current}
-          colorTheme={codeBlock.colorTheme}
-          labels={labels.codeBlockPanel}
-        >
-          <CodeBlock
-            language={language}
-            isDark={isDarkRef.current}
-            colorTheme={codeBlock.colorTheme}
-            customTheme={codeBlock.customTheme}
-            displayMode={codeBlock.displayMode}
-            maxLines={codeBlock.maxLines}
-            maxHeight={codeBlock.maxHeight}
-            stickyLineNumbers={codeBlock.stickyLineNumbers}
-            highlightLines={highlightLines}
-            noShadow
-            labels={labels.codeBlock}
-            showLineNumbers={12}
-          >
-            {rawCode}
-          </CodeBlock>
-        </CodeBlockPanel>
+          isDark={ctx.isDarkRef.current}
+          colorTheme={ctx.codeBlock.colorTheme}
+          customTheme={ctx.codeBlock.customTheme}
+          displayMode={ctx.codeBlock.displayMode}
+          maxLines={ctx.codeBlock.maxLines}
+          maxHeight={ctx.codeBlock.maxHeight}
+          stickyLineNumbers={ctx.codeBlock.stickyLineNumbers}
+          highlightLines={highlightLines}
+          showLineNumbers={12}
+          labels={ctx.labels}
+        />
       );
     },
 
@@ -123,7 +101,7 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
 
     h1: ({ node, children, ...props }) => {
       const text = String(children);
-      const id = getHeadingId(text, node);
+      const id = ctx.getHeadingId(text, node);
       return (
         <h1
           id={id}
@@ -136,7 +114,7 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
     },
     h2: ({ node, children, ...props }) => {
       const text = String(children);
-      const id = getHeadingId(text, node);
+      const id = ctx.getHeadingId(text, node);
       return (
         <h2
           id={id}
@@ -149,7 +127,7 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
     },
     h3: ({ node, children, ...props }) => {
       const text = String(children);
-      const id = getHeadingId(text, node);
+      const id = ctx.getHeadingId(text, node);
       return (
         <h3
           id={id}
@@ -162,7 +140,7 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
     },
     h4: ({ node, children, ...props }) => {
       const text = String(children);
-      const id = getHeadingId(text, node);
+      const id = ctx.getHeadingId(text, node);
       return (
         <h4
           id={id}
@@ -184,7 +162,7 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
       <a
         href={href}
         className="text-primary hover:underline font-medium"
-        {...getSafeLinkProps(href, securityProfile)}
+        {...getSafeLinkProps(href, ctx.securityProfile)}
         {...props}
       >
         {children}
@@ -195,9 +173,8 @@ function createBlogComponents(ctx: MarkdownPresetComponentContext): Components {
       void node;
       return (
         <ImageViewer
-          wrapperClassName="my-0"
           hoverScale={1.05}
-          labels={labels.imageViewer}
+          labels={ctx.labels.imageViewer}
           src={src}
           alt={alt}
           {...props}

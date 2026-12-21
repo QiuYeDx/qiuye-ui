@@ -269,7 +269,8 @@
         "motion",
         "lucide-react",
         "next-themes",
-        "prism-react-renderer"
+        "prism-react-renderer",
+        "radix-ui"
       ],
       "registryDependencies": [
         "@qiuye-ui/code-block",
@@ -304,6 +305,11 @@
           "target": "components/qiuye-ui/markdown-renderer/ChatMarkdownRenderer.tsx"
         },
         {
+          "path": "components/qiuye-ui/markdown-renderer/MarkdownCodeBlock.tsx",
+          "type": "registry:component",
+          "target": "components/qiuye-ui/markdown-renderer/MarkdownCodeBlock.tsx"
+        },
+        {
           "path": "components/qiuye-ui/markdown-renderer/MarkdownPre.tsx",
           "type": "registry:component",
           "target": "components/qiuye-ui/markdown-renderer/MarkdownPre.tsx"
@@ -327,6 +333,11 @@
           "path": "components/qiuye-ui/markdown-renderer/blocks/MermaidBlock.tsx",
           "type": "registry:component",
           "target": "components/qiuye-ui/markdown-renderer/blocks/MermaidBlock.tsx"
+        },
+        {
+          "path": "components/qiuye-ui/markdown-renderer/blocks/MermaidFullscreen.tsx",
+          "type": "registry:component",
+          "target": "components/qiuye-ui/markdown-renderer/blocks/MermaidFullscreen.tsx"
         },
         {
           "path": "components/qiuye-ui/markdown-renderer/presets/blog-preset.tsx",
@@ -374,6 +385,11 @@
           "target": "components/qiuye-ui/markdown-renderer/markdown-labels.ts"
         },
         {
+          "path": "components/qiuye-ui/markdown-renderer/markdown-theme-context.ts",
+          "type": "registry:component",
+          "target": "components/qiuye-ui/markdown-renderer/markdown-theme-context.ts"
+        },
+        {
           "path": "components/qiuye-ui/markdown-renderer/markdown-types.ts",
           "type": "registry:lib",
           "target": "components/qiuye-ui/markdown-renderer/markdown-types.ts"
@@ -407,6 +423,16 @@
           "path": "lib/markdown/sanitize-url.ts",
           "type": "registry:lib",
           "target": "lib/markdown/sanitize-url.ts"
+        },
+        {
+          "path": "hooks/use-prevent-scroll.ts",
+          "type": "registry:hook",
+          "target": "hooks/use-prevent-scroll.ts"
+        },
+        {
+          "path": "hooks/use-zoom-pan.ts",
+          "type": "registry:hook",
+          "target": "hooks/use-zoom-pan.ts"
         }
       ]
     },
