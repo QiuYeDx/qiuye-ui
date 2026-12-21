@@ -3184,7 +3184,8 @@ export const componentRegistry: ComponentRegistry = {
       {
         name: "activeLabel",
         type: "string",
-        description: "激活状态的无障碍标签",
+        description:
+          "激活状态的无障碍标签；两个标签都提供且不同时由文案表达状态，否则自动添加 aria-pressed",
         required: false,
       },
       {
@@ -3243,7 +3244,7 @@ export const componentRegistry: ComponentRegistry = {
         required: false,
       },
     ],
-    version: "1.0.0",
+    version: "1.0.1",
     author: "QiuYeDx",
     tags: [
       "toggle",

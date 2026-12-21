@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, MotionConfig } from "motion/react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -88,7 +88,11 @@ export interface DualStateToggleProps extends Omit<
   activeIcon: React.ReactNode;
   /** 非激活状态下显示的图标 */
   inactiveIcon: React.ReactNode;
-  /** 激活状态的无障碍标签 */
+  /**
+   * 激活状态的无障碍标签
+   *
+   * 两个标签都提供且不同时，状态由标签文案表达；否则按钮会自动带上 `aria-pressed`。
+   */
   activeLabel?: string;
   /** 非激活状态的无障碍标签 */
   inactiveLabel?: string;
@@ -255,13 +259,20 @@ export const DualStateToggle = React.forwardRef<
   const motionAnimate = { ...baseAnimate, ...resolvedEffect.animate };
   const motionExit = { ...baseExit, ...resolvedEffect.exit };
 
+  // 文案已随状态切换时不再加 aria-pressed，避免读成“关闭，已按下”这类重复或矛盾的状态
+  const labelExpressesState = Boolean(
+    activeLabel && inactiveLabel && activeLabel !== inactiveLabel,
+  );
+
   return (
     <Button
       ref={ref}
+      type="button"
+      aria-pressed={labelExpressesState ? undefined : active}
       variant={variant}
       size={size}
       className={cn(
-        "relative transition-transform duration-150 active:scale-[0.97] cursor-pointer",
+        "relative cursor-pointer transition duration-150 active:scale-[0.97] motion-reduce:active:scale-100",
         shape === "circle" && "rounded-full",
         className,
       )}
@@ -281,31 +292,34 @@ export const DualStateToggle = React.forwardRef<
       }}
       {...buttonProps}
     >
-      <AnimatePresence mode="popLayout" initial={false}>
-        {active ? (
-          <motion.span
-            key="dual-toggle-active"
-            initial={motionInitial}
-            animate={motionAnimate}
-            exit={motionExit}
-            transition={{ duration: transitionDuration }}
-            className="flex items-center justify-center"
-          >
-            {activeIcon}
-          </motion.span>
-        ) : (
-          <motion.span
-            key="dual-toggle-inactive"
-            initial={motionInitial}
-            animate={motionAnimate}
-            exit={motionExit}
-            transition={{ duration: transitionDuration }}
-            className="flex items-center justify-center"
-          >
-            {inactiveIcon}
-          </motion.span>
-        )}
-      </AnimatePresence>
+      {/* 系统开启“减弱动态效果”时跳过位移、旋转与缩放，只保留淡入淡出 */}
+      <MotionConfig reducedMotion="user">
+        <AnimatePresence mode="popLayout" initial={false}>
+          {active ? (
+            <motion.span
+              key="dual-toggle-active"
+              initial={motionInitial}
+              animate={motionAnimate}
+              exit={motionExit}
+              transition={{ duration: transitionDuration }}
+              className="flex items-center justify-center"
+            >
+              {activeIcon}
+            </motion.span>
+          ) : (
+            <motion.span
+              key="dual-toggle-inactive"
+              initial={motionInitial}
+              animate={motionAnimate}
+              exit={motionExit}
+              transition={{ duration: transitionDuration }}
+              className="flex items-center justify-center"
+            >
+              {inactiveIcon}
+            </motion.span>
+          )}
+        </AnimatePresence>
+      </MotionConfig>
 
       {(activeLabel || inactiveLabel) && (
         <span className="sr-only">{active ? activeLabel : inactiveLabel}</span>
