@@ -285,7 +285,6 @@ return (
   blur={4}
   saturation={140}
   glassAlpha={0.45}
-  coverColor={"#ffffff"}
 ></DotGlass>`,
   },
   [ComponentId.IMAGE_VIEWER]: {

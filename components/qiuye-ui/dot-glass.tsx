@@ -11,7 +11,7 @@ export interface DotGlassProps extends React.HTMLAttributes<HTMLDivElement> {
    */
   dotSize?: number;
   /**
-   * 点阵间距（像素）
+   * 相邻圆点的中心距（像素），即点阵的周期；圆点之间的空隙为 `dotGap - dotSize`
    * @default 6
    */
   dotGap?: number;
@@ -36,8 +36,15 @@ export interface DotGlassProps extends React.HTMLAttributes<HTMLDivElement> {
    */
   glassAlpha?: number;
   /**
-   * 盖板颜色（非孔洞区域的背景色）
-   * @default "#ffffff"
+   * 玻璃层颜色（孔洞内叠加在模糊背景上的颜色，浓度由 `glassAlpha` 控制）
+   *
+   * 默认跟随主题背景色；需要固定的白色玻璃时传 `"#ffffff"`
+   * @default "var(--background, #ffffff)"
+   */
+  glassColor?: string;
+  /**
+   * 盖板颜色（非孔洞区域的背景色），默认跟随主题背景色
+   * @default "var(--background, #ffffff)"
    */
   coverColor?: string;
   /**
@@ -86,8 +93,8 @@ export interface DotGlassProps extends React.HTMLAttributes<HTMLDivElement> {
  * </DotGlass>
  *
  * // 自定义点阵参数
- * <DotGlass dotSize={4} dotGap={8} blur={6} saturation={150} coverColor="#000000">
- *   <p>深色主题内容</p>
+ * <DotGlass dotSize={4} dotGap={8} blur={6} saturation={150}>
+ *   <p>盖板与玻璃颜色默认跟随主题</p>
  * </DotGlass>
  * ```
  */
@@ -101,7 +108,8 @@ const DotGlass = React.forwardRef<HTMLDivElement, DotGlassProps>(
       blur = 4,
       saturation = 130,
       glassAlpha = 0.45,
-      coverColor = "#ffffff",
+      glassColor = "var(--background, #ffffff)",
+      coverColor = "var(--background, #ffffff)",
       fixed = false,
       absolute = false,
       sticky = false,
@@ -123,6 +131,7 @@ const DotGlass = React.forwardRef<HTMLDivElement, DotGlassProps>(
       "--dot-glass-blur": `${blur}px`,
       "--dot-glass-sat": `${saturation}%`,
       "--dot-glass-alpha": glassAlpha,
+      "--dot-glass-color": glassColor,
       "--dot-glass-cover-color": coverColor,
       "--dot-glass-dot-radius": `${dotRadius}px`,
       "--dot-glass-fade-radius": `${fadeRadius}px`,
@@ -148,7 +157,7 @@ const DotGlass = React.forwardRef<HTMLDivElement, DotGlassProps>(
         <div
           className="dot-glass-blur-layer absolute inset-0 pointer-events-none"
           style={{
-            background: `rgba(255, 255, 255, var(--dot-glass-alpha))`,
+            background: `color-mix(in srgb, var(--dot-glass-color) calc(var(--dot-glass-alpha) * 100%), transparent)`,
             backdropFilter: `saturate(var(--dot-glass-sat)) blur(var(--dot-glass-blur))`,
             WebkitBackdropFilter: `saturate(var(--dot-glass-sat)) blur(var(--dot-glass-blur))`,
             zIndex: 1,

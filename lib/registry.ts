@@ -2875,7 +2875,8 @@ export const componentRegistry: ComponentRegistry = {
       {
         name: "dotGap",
         type: "number",
-        description: "点阵间距（像素）",
+        description:
+          "相邻圆点的中心距（像素），圆点之间的空隙为 dotGap - dotSize",
         required: false,
         default: "6",
       },
@@ -2908,11 +2909,19 @@ export const componentRegistry: ComponentRegistry = {
         default: "0.45",
       },
       {
+        name: "glassColor",
+        type: "string",
+        description:
+          "玻璃层颜色（孔洞内的叠加色，浓度由 glassAlpha 控制），默认跟随主题背景色",
+        required: false,
+        default: '"var(--background, #ffffff)"',
+      },
+      {
         name: "coverColor",
         type: "string",
-        description: "盖板颜色（非孔洞区域的背景色）",
+        description: "盖板颜色（非孔洞区域的背景色），默认跟随主题背景色",
         required: false,
-        default: '"#ffffff"',
+        default: '"var(--background, #ffffff)"',
       },
       {
         name: "fixed",
@@ -2948,7 +2957,7 @@ export const componentRegistry: ComponentRegistry = {
         required: false,
       },
     ],
-    version: "1.0.0",
+    version: "1.1.0",
     author: "QiuYeDx",
     tags: [
       "glass",
