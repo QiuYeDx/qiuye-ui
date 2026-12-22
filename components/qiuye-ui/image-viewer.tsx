@@ -281,7 +281,10 @@ const getLightboxImageSize = (
   padding: number,
   allowUpscale: boolean
 ): ImageSize => {
-  const maxWidth = Math.max(1, window.innerWidth - padding * 2);
+  const maxWidth = Math.max(
+    1,
+    document.documentElement.clientWidth - padding * 2
+  );
   const maxHeight = Math.max(1, window.innerHeight - padding * 2);
   const fitScale = Math.min(
     maxWidth / dimensions.width,
@@ -316,9 +319,11 @@ const measureThumbnailMorph = (
   const rect = thumbnail?.getBoundingClientRect();
   if (!thumbnail || !rect || rect.width < 1 || rect.height < 1) return null;
   const scale = Math.max(rect.width / size.width, rect.height / size.height);
+  // 灯箱铺满的是扣除滚动条后的宽度，innerWidth 包含滚动条，会差半个滚动条
+  const viewportWidth = document.documentElement.clientWidth;
   return {
     transform: {
-      x: rect.left + rect.width / 2 - window.innerWidth / 2,
+      x: rect.left + rect.width / 2 - viewportWidth / 2,
       y: rect.top + rect.height / 2 - window.innerHeight / 2,
       scale,
     },
