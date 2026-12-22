@@ -2976,209 +2976,255 @@ export const componentRegistry: ComponentRegistry = {
   [ComponentId.IMAGE_VIEWER]: {
     name: "Image Viewer",
     description:
-      "带灯箱预览的图片查看器，支持滚轮/双指/双击缩放、带回弹的拖拽平移、下滑关闭、键盘操作、高清图、平滑圆角与骨架屏加载过渡。",
+      "带灯箱预览的图片查看器，支持滚轮/双指/双击缩放、带回弹的拖拽平移、下滑关闭、键盘操作、多图切换、高清图、平滑圆角与骨架屏加载过渡。",
     category: "内容与媒体",
     dependencies: ["motion", "lucide-react", "radix-ui"],
     files: {
       component: "components/qiuye-ui/image-viewer.tsx",
       demo: "components/qiuye-ui/demos/image-viewer-demo.tsx",
     },
-    props: [
+    propsInfo: [
       {
-        name: "src",
-        type: "string | Blob",
-        description: "图片地址或 Blob 对象",
-        required: false,
+        componentName: "ImageViewer",
+        props: [
+          {
+            name: "src",
+            type: "string | Blob",
+            description: "图片地址或 Blob 对象",
+            required: false,
+          },
+          {
+            name: "lightboxSrc",
+            type: "string",
+            description:
+              "灯箱使用的高清图地址，打开后才加载，完成前先显示 src；传入后灯箱图片会占满可用空间",
+            required: false,
+          },
+          {
+            name: "aspectRatio",
+            type: "number | string",
+            description:
+              "图片宽高比（如 16 / 9），用于在加载前预留空间，避免页面跳动；不会裁切图片",
+            required: false,
+          },
+          {
+            name: "width / height",
+            type: "number | string",
+            description:
+              "作为 <img> 的宽高属性；同时传入时也用于在加载前预留空间",
+            required: false,
+          },
+          {
+            name: "alt",
+            type: "string",
+            description: "图片替代文本",
+            required: false,
+          },
+          {
+            name: "title",
+            type: "string",
+            description: "图片标题（鼠标悬停时显示的原生 title 提示）",
+            required: false,
+          },
+          {
+            name: "rounded",
+            type: '"none" | "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "full"',
+            description: "主图圆角大小",
+            required: false,
+            default: "lg",
+          },
+          {
+            name: "lightboxRounded",
+            type: '"none" | "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "full"',
+            description: "灯箱图片圆角大小（默认跟随 rounded）",
+            required: false,
+          },
+          {
+            name: "smoothCorners",
+            type: "boolean",
+            description:
+              '是否启用 Figma/iOS 风格平滑圆角；rounded="none" 与 rounded="full" 会保留原始几何语义',
+            required: false,
+            default: "false",
+          },
+          {
+            name: "smoothCornerSmoothing",
+            type: "number",
+            description: "平滑圆角强度（0..1），仅在 smoothCorners 为 true 时生效",
+            required: false,
+            default: "0.7",
+          },
+          {
+            name: "wrapperClassName",
+            type: "string",
+            description: "外层包裹容器类名；组件自身不带外边距，需要间距时在这里设置",
+            required: false,
+          },
+          {
+            name: "className",
+            type: "string",
+            description: "图片元素类名",
+            required: false,
+          },
+          {
+            name: "lightboxClassName",
+            type: "string",
+            description: "灯箱图片类名",
+            required: false,
+          },
+          {
+            name: "overlayClassName",
+            type: "string",
+            description: "灯箱遮罩类名",
+            required: false,
+          },
+          {
+            name: "overlayBlur",
+            type: "boolean",
+            description: "遮罩是否启用模糊效果",
+            required: false,
+            default: "false",
+          },
+          {
+            name: "lightboxPadding",
+            type: "number",
+            description: "灯箱边距（像素）",
+            required: false,
+            default: "32",
+          },
+          {
+            name: "enableLightbox",
+            type: "boolean",
+            description: "是否启用灯箱预览",
+            required: false,
+            default: "true",
+          },
+          {
+            name: "open",
+            type: "boolean",
+            description: "灯箱是否打开（受控），图片加载完成后才会展开；在 ImageViewerGroup 中不生效，请改用组的 index",
+            required: false,
+          },
+          {
+            name: "onOpenChange",
+            type: "(open: boolean) => void",
+            description: "灯箱打开或关闭时的回调；在 ImageViewerGroup 中，切换到这张图或离开这张图时触发",
+            required: false,
+          },
+          {
+            name: "maxHeight",
+            type: "number | string",
+            description:
+              "非灯箱模式下图片的最大高度（数字为像素，字符串支持CSS值如'50vh'）",
+            required: false,
+          },
+          {
+            name: "maxWidth",
+            type: "number | string",
+            description:
+              "非灯箱模式下图片的最大宽度（数字为像素，字符串支持CSS值）",
+            required: false,
+          },
+          {
+            name: "hoverScale",
+            type: "number",
+            description:
+              "缩略图鼠标悬浮时的缩放倍数（例如 1.05 表示放大 5%），不设置则无悬浮效果",
+            required: false,
+          },
+          {
+            name: "hoverBounce",
+            type: "number",
+            description: "悬浮动画的弹性系数（0‑1），仅在设置 hoverScale 时生效",
+            required: false,
+            default: "0.25",
+          },
+          {
+            name: "hoverDuration",
+            type: "number",
+            description: "悬浮动画的时长（秒），仅在设置 hoverScale 时生效",
+            required: false,
+            default: "0.65",
+          },
+          {
+            name: "selectable",
+            type: "boolean",
+            description:
+              "是否允许用户选中/复制/拖拽图片（设为 false 可防止浏览器原生选中效果影响长按等交互体验）",
+            required: false,
+            default: "false",
+          },
+          {
+            name: "labels",
+            type: "Partial<ImageViewerLabels>",
+            description:
+              "界面文案（用于国际化）：emptySource(alt)、loadError、lightbox(alt)、open(alt)、close、previous、next、position(current, total)；未传入的字段使用 DEFAULT_IMAGE_VIEWER_LABELS",
+            required: false,
+          },
+          {
+            name: "loading",
+            type: '"lazy" | "eager"',
+            description: "图片加载策略（HTML img 原生属性）",
+            required: false,
+            default: '"lazy"',
+          },
+          {
+            name: "onLoad",
+            type: "(event: React.SyntheticEvent<HTMLImageElement>) => void",
+            description: "图片加载成功的回调",
+            required: false,
+          },
+          {
+            name: "onError",
+            type: "(event: React.SyntheticEvent<HTMLImageElement>) => void",
+            description: "图片加载失败的回调",
+            required: false,
+          },
+        ],
       },
       {
-        name: "lightboxSrc",
-        type: "string",
-        description:
-          "灯箱使用的高清图地址，打开后才加载，完成前先显示 src；传入后灯箱图片会占满可用空间",
-        required: false,
-      },
-      {
-        name: "aspectRatio",
-        type: "number | string",
-        description:
-          "图片宽高比（如 16 / 9），用于在加载前预留空间，避免页面跳动；不会裁切图片",
-        required: false,
-      },
-      {
-        name: "width / height",
-        type: "number | string",
-        description:
-          "作为 <img> 的宽高属性；同时传入时也用于在加载前预留空间",
-        required: false,
-      },
-      {
-        name: "alt",
-        type: "string",
-        description: "图片替代文本",
-        required: false,
-      },
-      {
-        name: "title",
-        type: "string",
-        description: "图片标题（鼠标悬停时显示的原生 title 提示）",
-        required: false,
-      },
-      {
-        name: "rounded",
-        type: '"none" | "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "full"',
-        description: "主图圆角大小",
-        required: false,
-        default: "lg",
-      },
-      {
-        name: "lightboxRounded",
-        type: '"none" | "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "full"',
-        description: "灯箱图片圆角大小（默认跟随 rounded）",
-        required: false,
-      },
-      {
-        name: "smoothCorners",
-        type: "boolean",
-        description:
-          '是否启用 Figma/iOS 风格平滑圆角；rounded="none" 与 rounded="full" 会保留原始几何语义',
-        required: false,
-        default: "false",
-      },
-      {
-        name: "smoothCornerSmoothing",
-        type: "number",
-        description: "平滑圆角强度（0..1），仅在 smoothCorners 为 true 时生效",
-        required: false,
-        default: "0.7",
-      },
-      {
-        name: "wrapperClassName",
-        type: "string",
-        description: "外层包裹容器类名；组件自身不带外边距，需要间距时在这里设置",
-        required: false,
-      },
-      {
-        name: "className",
-        type: "string",
-        description: "图片元素类名",
-        required: false,
-      },
-      {
-        name: "lightboxClassName",
-        type: "string",
-        description: "灯箱图片类名",
-        required: false,
-      },
-      {
-        name: "overlayClassName",
-        type: "string",
-        description: "灯箱遮罩类名",
-        required: false,
-      },
-      {
-        name: "overlayBlur",
-        type: "boolean",
-        description: "遮罩是否启用模糊效果",
-        required: false,
-        default: "false",
-      },
-      {
-        name: "lightboxPadding",
-        type: "number",
-        description: "灯箱边距（像素）",
-        required: false,
-        default: "32",
-      },
-      {
-        name: "enableLightbox",
-        type: "boolean",
-        description: "是否启用灯箱预览",
-        required: false,
-        default: "true",
-      },
-      {
-        name: "open",
-        type: "boolean",
-        description: "灯箱是否打开（受控），图片加载完成后才会展开",
-        required: false,
-      },
-      {
-        name: "onOpenChange",
-        type: "(open: boolean) => void",
-        description: "灯箱打开或关闭时的回调",
-        required: false,
-      },
-      {
-        name: "maxHeight",
-        type: "number | string",
-        description:
-          "非灯箱模式下图片的最大高度（数字为像素，字符串支持CSS值如'50vh'）",
-        required: false,
-      },
-      {
-        name: "maxWidth",
-        type: "number | string",
-        description:
-          "非灯箱模式下图片的最大宽度（数字为像素，字符串支持CSS值）",
-        required: false,
-      },
-      {
-        name: "hoverScale",
-        type: "number",
-        description:
-          "缩略图鼠标悬浮时的缩放倍数（例如 1.05 表示放大 5%），不设置则无悬浮效果",
-        required: false,
-      },
-      {
-        name: "hoverBounce",
-        type: "number",
-        description: "悬浮动画的弹性系数（0‑1），仅在设置 hoverScale 时生效",
-        required: false,
-        default: "0.25",
-      },
-      {
-        name: "hoverDuration",
-        type: "number",
-        description: "悬浮动画的时长（秒），仅在设置 hoverScale 时生效",
-        required: false,
-        default: "0.65",
-      },
-      {
-        name: "selectable",
-        type: "boolean",
-        description:
-          "是否允许用户选中/复制/拖拽图片（设为 false 可防止浏览器原生选中效果影响长按等交互体验）",
-        required: false,
-        default: "false",
-      },
-      {
-        name: "labels",
-        type: "Partial<ImageViewerLabels>",
-        description:
-          "界面文案（用于国际化）：emptySource(alt)、loadError、lightbox(alt)、open(alt)、close；未传入的字段使用 DEFAULT_IMAGE_VIEWER_LABELS",
-        required: false,
-      },
-      {
-        name: "loading",
-        type: '"lazy" | "eager"',
-        description: "图片加载策略（HTML img 原生属性）",
-        required: false,
-        default: '"lazy"',
-      },
-      {
-        name: "onLoad",
-        type: "(event: React.SyntheticEvent<HTMLImageElement>) => void",
-        description: "图片加载成功的回调",
-        required: false,
-      },
-      {
-        name: "onError",
-        type: "(event: React.SyntheticEvent<HTMLImageElement>) => void",
-        description: "图片加载失败的回调",
-        required: false,
+        componentName: "ImageViewerGroup",
+        props: [
+          {
+            name: "children",
+            type: "ReactNode",
+            description:
+              "任意布局，其中的 ImageViewer 按页面顺序组成一组，共用一个灯箱",
+            required: true,
+          },
+          {
+            name: "loop",
+            type: "boolean",
+            description:
+              "切换到最后一张后是否回到第一张",
+            required: false,
+            default: "false",
+          },
+          {
+            name: "index",
+            type: "number | null",
+            description:
+              "灯箱当前显示第几张（受控），从 0 开始，null 表示关闭；不传时由组件自行管理。没有图片地址或关闭了灯箱的 ImageViewer 不计入",
+            required: false,
+          },
+          {
+            name: "onIndexChange",
+            type: "(index: number | null) => void",
+            description:
+              "打开、切换或关闭灯箱时的回调，关闭时参数为 null",
+            required: false,
+          },
+          {
+            name: "labels",
+            type: "Partial<ImageViewerLabels>",
+            description:
+              "界面文案（用于国际化），同时作为组内所有 ImageViewer 的默认文案",
+            required: false,
+          },
+        ],
       },
     ],
-    version: "1.3.0",
+    version: "1.4.0",
     author: "QiuYeDx",
     tags: [
       "image",
@@ -3186,6 +3232,7 @@ export const componentRegistry: ComponentRegistry = {
       "lightbox",
       "zoom",
       "gesture",
+      "gallery",
       "preview",
       "hover",
       "animation",

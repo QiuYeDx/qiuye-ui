@@ -1,9 +1,13 @@
 "use client";
 
 import React, {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
+  useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -17,14 +21,27 @@ import {
   useMotionValueEvent,
   usePresence,
   useReducedMotion,
+  useTransform,
+  type MotionValue,
 } from "motion/react";
-import { ImageIcon, X } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ImageIcon,
+  LoaderCircle,
+  X,
+} from "lucide-react";
 import { Dialog } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { SmoothCorners } from "@/components/qiuye-ui/smooth-corners";
 import { usePreventScroll } from "@/hooks/use-prevent-scroll";
 import { useHoverSupport } from "@/hooks/use-hover-support";
-import { useZoomPan, type ZoomPanTransform } from "@/hooks/use-zoom-pan";
+import {
+  useZoomPan,
+  type HorizontalSwipeHandlers,
+  type ZoomPanControls,
+  type ZoomPanTransform,
+} from "@/hooks/use-zoom-pan";
 
 const roundedClasses = {
   none: "rounded-none",
@@ -148,9 +165,15 @@ interface ImageViewerProps extends BaseImageProps {
    * @default true
    */
   enableLightbox?: boolean;
-  /** 灯箱是否打开（受控）。图片加载完成后才会真正展开 */
+  /**
+   * 灯箱是否打开（受控）。图片加载完成后才会真正展开。
+   * 位于 `ImageViewerGroup` 中时不生效，请改用组的 `index`
+   */
   open?: boolean;
-  /** 灯箱打开或关闭时的回调 */
+  /**
+   * 灯箱打开或关闭时的回调。
+   * 位于 `ImageViewerGroup` 中时，在灯箱切换到这张图或离开这张图时触发
+   */
   onOpenChange?: (open: boolean) => void;
   /**
    * 非灯箱模式下图片的最大高度
@@ -203,6 +226,12 @@ export interface ImageViewerLabels {
   open: (alt: string | undefined) => string;
   /** 灯箱关闭按钮 */
   close: string;
+  /** 多图切换：上一张按钮 */
+  previous: string;
+  /** 多图切换：下一张按钮 */
+  next: string;
+  /** 多图切换：切换后由读屏软件朗读的位置，`current` 从 1 开始 */
+  position: (current: number, total: number) => string;
 }
 
 /** ImageViewer 默认界面文案 */
@@ -212,6 +241,9 @@ export const DEFAULT_IMAGE_VIEWER_LABELS: ImageViewerLabels = {
   lightbox: (alt) => (alt ? `查看图片：${alt}` : "查看图片"),
   open: (alt) => (alt ? `查看大图：${alt}` : "查看大图"),
   close: "关闭",
+  previous: "上一张",
+  next: "下一张",
+  position: (current, total) => `第 ${current} 张，共 ${total} 张`,
 };
 
 const DEFAULT_PADDING = 32;
@@ -224,6 +256,17 @@ const MORPH_TRANSITION: {
   ease: [number, number, number, number];
 } = { duration: 0.45, ease: [0.4, 0, 0.1, 1] };
 const FADE_DURATION = 0.2;
+const IDENTITY: ZoomPanTransform = { x: 0, y: 0, scale: 1 };
+
+/** 多图切换时相邻两张图所在画面的间隔（px） */
+const SLIDE_GAP = 24;
+const SLIDE_DURATION = 0.45;
+/** 滑动超过画面宽度的该比例，或松手速度（px/s）达到阈值时切换 */
+const SWIPE_DISTANCE_RATIO = 0.3;
+const SWIPE_VELOCITY = 350;
+/** 触控板横向滑动：累计位移（px）达到后切换一次，停顿一段时间（ms）后才能再次切换 */
+const WHEEL_SWIPE_DISTANCE = 50;
+const WHEEL_SWIPE_IDLE = 160;
 
 const formatSize = (value: number | string | undefined): string | undefined => {
   if (value === undefined) return undefined;
@@ -285,6 +328,19 @@ const measureThumbnailMorph = (
   };
 };
 
+/** 切换后关闭时，缩略图可能在屏幕外，或在横向滚动的容器中被裁掉 */
+const revealInViewport = (thumbnail: HTMLElement | null) => {
+  const rect = thumbnail?.getBoundingClientRect();
+  if (!thumbnail || !rect) return;
+  const isOffscreen = rect.bottom <= 0 || rect.top >= window.innerHeight;
+  thumbnail.scrollIntoView({
+    // 居中可以避开吸顶导航；已经可见时尽量不滚动页面
+    block: isOffscreen ? "center" : "nearest",
+    inline: "nearest",
+    behavior: "instant",
+  });
+};
+
 /** 空格键需要留给灯箱内的按钮，不能被滚动拦截吞掉 */
 const ignoreButtonTarget = (target: EventTarget | null) =>
   target instanceof HTMLElement && target.closest("button") !== null;
@@ -323,77 +379,113 @@ const getReservedSize = (
   };
 };
 
-interface ImageLightboxProps {
-  src: string;
-  highResSrc?: string;
-  alt?: string;
-  title?: string;
+/** 灯箱中一张图片所需的全部信息，由各个 ImageViewer 提供 */
+interface LightboxItem {
+  id: string;
+  /** 始终存在的外层元素，用于按页面顺序排列组内图片 */
+  anchorRef: React.RefObject<HTMLElement | null>;
   thumbnailRef: React.RefObject<HTMLImageElement | null>;
-  dimensions: ImageDimensions;
+  src: string | undefined;
+  highResSrc: string | undefined;
+  alt: string | undefined;
+  title: string | undefined;
+  /** 图片尚未加载完成时为 null */
+  dimensions: ImageDimensions | null;
+  failed: boolean;
   padding: number;
-  roundedClassName: string;
-  smoothCornerRadius: number;
+  rounded: RoundedSize;
+  smoothCorners: boolean;
   smoothCornerSmoothing: number;
-  smoothCornersDisabled: boolean;
-  imageClassName?: string;
-  overlayClassName?: string;
+  imageClassName: string | undefined;
+  overlayClassName: string | undefined;
   overlayBlur: boolean;
   selectable: boolean;
-  labels: ImageViewerLabels;
-  onClose: () => void;
 }
 
-/** 灯箱内容。每次打开都重新挂载，缩放与位移状态随之归零 */
-function ImageLightbox({
-  src,
-  highResSrc,
-  alt,
-  title,
-  thumbnailRef,
-  dimensions,
-  padding,
-  roundedClassName,
-  smoothCornerRadius,
-  smoothCornerSmoothing,
-  smoothCornersDisabled,
-  imageClassName,
-  overlayClassName,
-  overlayBlur,
-  selectable,
+const getItemSize = (item: LightboxItem): ImageSize | null =>
+  item.dimensions
+    ? getLightboxImageSize(
+        item.dimensions,
+        item.padding,
+        Boolean(item.highResSrc)
+      )
+    : null;
+
+type SlideControls = Pick<ZoomPanControls, "scale" | "handleKey">;
+
+interface LightboxSlideProps {
+  item: LightboxItem;
+  /** 是否为当前图片，只有当前图片响应手势 */
+  active: boolean;
+  isPresent: boolean;
+  /** 挂载时从缩略图位置展开，仅用于打开灯箱时的那一张 */
+  morphIn: boolean;
+  /** 灯箱已经展开，图片可以显示阴影 */
+  isExpanded: boolean;
+  /** 关闭时先把缩略图滚动到可视区域。切换后的缩略图可能在屏幕之外 */
+  revealThumbnail: boolean;
+  reduceMotion: boolean;
+  labels: ImageViewerLabels;
+  surfaceRef: React.RefObject<HTMLDivElement | null>;
+  /** 当前图片的缩放状态与键盘处理，供灯箱统一分发按键 */
+  controlsRef: React.RefObject<SlideControls | null>;
+  horizontalSwipe: HorizontalSwipeHandlers | undefined;
+  onClose: () => void;
+  onExited: () => void;
+  onZoomedChange: (zoomed: boolean) => void;
+  onDismissProgress: (progress: number) => void;
+}
+
+/** 灯箱中的一张图片。缩放与位移状态各自独立，切走后回到原始大小 */
+function LightboxSlide({
+  item,
+  active,
+  isPresent,
+  morphIn,
+  isExpanded,
+  revealThumbnail,
+  reduceMotion,
   labels,
+  surfaceRef,
+  controlsRef,
+  horizontalSwipe,
   onClose,
-}: ImageLightboxProps) {
-  const [isPresent, safeToRemove] = usePresence();
-  const reduceMotion = useReducedMotion() ?? false;
-  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  onExited,
+  onZoomedChange,
+  onDismissProgress,
+}: LightboxSlideProps) {
+  const { highResSrc, src, thumbnailRef, selectable } = item;
   const imageRef = useRef<HTMLImageElement | null>(null);
-  const overlayOpacity = useMotionValue(0);
-  const [isZoomed, setIsZoomed] = useState(false);
-  const [isExpanded, setIsExpanded] = useState(false);
   const [highResReady, setHighResReady] = useState(false);
-  const allowUpscale = Boolean(highResSrc);
-  const [size, setSize] = useState(() =>
-    getLightboxImageSize(dimensions, padding, allowUpscale)
-  );
+  const [size, setSize] = useState(() => getItemSize(item));
+  const hasImage = size !== null && !item.failed;
   // 入场从缩略图所在位置开始；减弱动态效果或缩略图不可见时改为淡入
   const [initialMorph] = useState(() =>
-    reduceMotion ? null : measureThumbnailMorph(thumbnailRef.current, size)
+    morphIn && size && !reduceMotion
+      ? measureThumbnailMorph(thumbnailRef.current, size)
+      : null
   );
   const morphRef = useRef<ThumbnailMorph | null>(initialMorph);
   // 1 表示与缩略图重合，0 表示灯箱中的正常状态
   const morphProgress = useMotionValue(initialMorph ? 1 : 0);
+  const opacity = useMotionValue(initialMorph || (!active && hasImage) ? 1 : 0);
   const baseRadiusRef = useRef(0);
 
   const { x, y, scale, dismissProgress, animateTo, handleKey } = useZoomPan({
     surfaceRef,
     contentRef: imageRef,
-    enabled: isPresent,
+    enabled: active && isPresent,
     initialTransform: initialMorph?.transform,
-    maxScale: MAX_LIGHTBOX_SCALE,
+    maxScale: hasImage ? MAX_LIGHTBOX_SCALE : 1,
     doubleTapScale: DOUBLE_TAP_SCALE,
     onTap: onClose,
     onSwipeDismiss: onClose,
+    horizontalSwipe,
   });
+
+  useLayoutEffect(() => {
+    if (active) controlsRef.current = { scale, handleKey };
+  }, [active, controlsRef, handleKey, scale]);
 
   // 裁切与圆角随进度在缩略图和灯箱之间过渡，直接写样式以免逐帧渲染
   const applyMorph = useCallback((progress: number) => {
@@ -414,67 +506,81 @@ function ImageLightbox({
   }, []);
 
   useLayoutEffect(() => {
+    if (!hasImage) return;
     if (imageRef.current) baseRadiusRef.current = readRadius(imageRef.current);
     applyMorph(morphProgress.get());
-  }, [applyMorph, morphProgress]);
+  }, [applyMorph, hasImage, morphProgress]);
 
   useMotionValueEvent(morphProgress, "change", applyMorph);
 
-  // 退场途中父组件重新渲染会产生新的 safeToRemove，用 ref 读取以免动画重新开始
-  const latestRef = useRef({ size, safeToRemove });
+  // 退场途中父组件重新渲染会产生新的回调，用 ref 读取以免动画重新开始
+  const latestRef = useRef({ size, onExited });
   useEffect(() => {
-    latestRef.current = { size, safeToRemove };
+    latestRef.current = { size, onExited };
   });
 
+  // 打开后（包括退场途中被重新打开）与切走后，都回到居中的原始大小
   useEffect(() => {
-    setIsExpanded(true);
-  }, []);
+    if (!isPresent) return;
+    void animateTo(IDENTITY, MORPH_TRANSITION);
+    const morphing = animate(morphProgress, 0, MORPH_TRANSITION);
+    return () => morphing.stop();
+  }, [active, animateTo, isPresent, morphProgress]);
 
-  // 入场与退场。退场从当前的缩放、位移直接回到缩略图，可以随时被重新打开打断
   useEffect(() => {
-    if (isPresent) {
-      // 退场途中被重新打开时 Radix 不会再次自动聚焦
-      surfaceRef.current?.focus({ preventScroll: true });
-      void animateTo({ x: 0, y: 0, scale: 1 }, MORPH_TRANSITION);
-      const morphing = animate(morphProgress, 0, MORPH_TRANSITION);
-      return () => morphing.stop();
-    }
+    if (!isPresent || !hasImage) return;
+    const fading = animate(opacity, 1, { duration: FADE_DURATION });
+    return () => fading.stop();
+  }, [hasImage, isPresent, opacity]);
 
-    const morph = reduceMotion
-      ? null
-      : measureThumbnailMorph(thumbnailRef.current, latestRef.current.size);
-    // 没有可以返回的位置时，由图片自身的 exit 淡出并负责卸载
-    if (!morph) {
-      latestRef.current.safeToRemove?.();
-      return;
-    }
+  // 退场从当前的缩放、位移直接回到缩略图，可以随时被重新打开打断
+  useEffect(() => {
+    if (isPresent || !active) return;
+    const thumbnail = thumbnailRef.current;
+    if (revealThumbnail) revealInViewport(thumbnail);
+    const currentSize = latestRef.current.size;
+    const morph =
+      reduceMotion || !currentSize
+        ? null
+        : measureThumbnailMorph(thumbnail, currentSize);
     let cancelled = false;
+    const finish = () => {
+      if (!cancelled) latestRef.current.onExited();
+    };
+    // 没有可以返回的位置时原地淡出
+    if (!morph) {
+      const fading = animate(opacity, 0, { duration: FADE_DURATION });
+      void fading.then(finish);
+      return () => {
+        cancelled = true;
+        fading.stop();
+      };
+    }
     morphRef.current = morph;
+    opacity.set(1);
     const morphing = animate(morphProgress, 1, MORPH_TRANSITION);
-    void animateTo(morph.transform, MORPH_TRANSITION).then(() => {
-      if (!cancelled) latestRef.current.safeToRemove?.();
-    });
+    void animateTo(morph.transform, MORPH_TRANSITION).then(finish);
     return () => {
       cancelled = true;
       morphing.stop();
     };
   }, [
+    active,
     animateTo,
     isPresent,
     morphProgress,
+    opacity,
     reduceMotion,
+    revealThumbnail,
     thumbnailRef,
   ]);
 
-  usePreventScroll({ enabled: isPresent, ignoreTarget: ignoreButtonTarget });
-
   useEffect(() => {
-    const updateSize = () =>
-      setSize(getLightboxImageSize(dimensions, padding, allowUpscale));
+    const updateSize = () => setSize(getItemSize(item));
     updateSize();
     window.addEventListener("resize", updateSize);
     return () => window.removeEventListener("resize", updateSize);
-  }, [allowUpscale, dimensions, padding]);
+  }, [item]);
 
   // 高清图先在后台解码，完成后再替换，避免替换瞬间出现空白
   useEffect(() => {
@@ -497,13 +603,320 @@ function ImageLightbox({
   }, [highResSrc]);
 
   useMotionValueEvent(scale, "change", (latest) => {
-    setIsZoomed(latest > 1.001);
+    if (active) onZoomedChange(latest > 1.001);
+  });
+  useMotionValueEvent(dismissProgress, "change", (latest) => {
+    if (active) onDismissProgress(latest);
   });
 
-  useMotionValueEvent(dismissProgress, "change", (latest) => {
-    // 退场时遮罩由 exit 动画接管
-    if (isPresent) overlayOpacity.set(1 - latest * DISMISS_OVERLAY_FADE);
+  if (!hasImage) {
+    return (
+      <motion.div
+        className="flex flex-col items-center gap-3 px-8 text-center text-sm text-white/80"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: FADE_DURATION }}
+      >
+        {item.failed ? (
+          <>
+            <ImageIcon aria-hidden className="size-12 text-white/50" />
+            {labels.loadError}
+          </>
+        ) : (
+          <LoaderCircle
+            aria-hidden
+            className="size-8 animate-spin motion-reduce:animate-none"
+          />
+        )}
+      </motion.div>
+    );
+  }
+
+  return (
+    <motion.div style={{ x, y, scale, opacity }}>
+      <SmoothCorners
+        asChild
+        radius={smoothCornerRadii[item.rounded]}
+        smoothing={item.smoothCornerSmoothing}
+        disabled={!item.smoothCorners || !canUseSmoothCorners(item.rounded)}
+      >
+        <img
+          ref={imageRef}
+          src={highResSrc && highResReady ? highResSrc : src}
+          alt={item.alt || ""}
+          title={item.title}
+          width={size.width}
+          height={size.height}
+          draggable={selectable}
+          className={cn(
+            "block max-w-none object-contain shadow-2xl",
+            !selectable && "select-none",
+            roundedClasses[item.rounded],
+            item.imageClassName
+          )}
+          style={{
+            // 与缩略图重合时不带阴影，避免首尾出现跳变
+            boxShadow: isPresent && isExpanded ? undefined : "none",
+            transition: "box-shadow 0.3s ease-out",
+            ...(!selectable && { WebkitTouchCallout: "none" }),
+          }}
+          loading="eager"
+        />
+      </SmoothCorners>
+    </motion.div>
+  );
+}
+
+interface LightboxNavigation {
+  id: string;
+  /** 当前图片在轨道上的位置，向后切换加 1。循环时会超出图片数量 */
+  position: number;
+  /** 切换动画途中仍可能露出的图片，动画结束后清空 */
+  trail: Array<{ position: number; id: string }>;
+}
+
+interface ImageLightboxProps {
+  items: LightboxItem[];
+  currentId: string;
+  loop: boolean;
+  labels: ImageViewerLabels;
+  onCurrentChange: ((id: string) => void) | undefined;
+  onClose: () => void;
+}
+
+const lightboxButtonClassName =
+  "pointer-events-auto absolute flex size-10 cursor-pointer items-center justify-center rounded-full bg-black/45 text-white/90 outline-none transition-[background-color,color,opacity] hover:bg-black/65 hover:text-white focus-visible:ring-2 focus-visible:ring-white/80 aria-disabled:cursor-default aria-disabled:opacity-35 aria-disabled:hover:bg-black/45";
+
+/** 灯箱内容。每次打开都重新挂载，切换、缩放与位移状态随之归零 */
+function ImageLightbox({
+  items,
+  currentId,
+  loop,
+  labels,
+  onCurrentChange,
+  onClose,
+}: ImageLightboxProps) {
+  const [isPresent, safeToRemove] = usePresence();
+  const reduceMotion = useReducedMotion() ?? false;
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const controlsRef = useRef<SlideControls | null>(null);
+  const overlayOpacity = useMotionValue(0);
+  const [isZoomed, setIsZoomed] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [entryId] = useState(currentId);
+
+  const [navigation, setNavigation] = useState<LightboxNavigation>(() => ({
+    id: currentId,
+    position: 0,
+    trail: [],
+  }));
+  const { position } = navigation;
+  const currentIndex = Math.max(
+    0,
+    items.findIndex((item) => item.id === navigation.id)
+  );
+  const currentItem = items[currentIndex];
+  const hasMultiple = items.length > 1;
+
+  const getItemAt = (offset: number): LightboxItem | undefined => {
+    if (offset === 0) return currentItem;
+    if (!hasMultiple) return undefined;
+    const index = currentIndex + offset;
+    return items[
+      loop ? ((index % items.length) + items.length) % items.length : index
+    ];
+  };
+
+  // 轨道位置以“张”为单位，换算成百分比位移后不受窗口尺寸变化影响
+  const track: MotionValue<number> = useMotionValue(0);
+  const trackX = useTransform(
+    track,
+    (value) => `calc(${value * -100}% - ${value * SLIDE_GAP}px)`
+  );
+  const trackAnimationRef = useRef<{ stop: () => void } | null>(null);
+  const directionRef = useRef(0);
+  const releaseVelocityRef = useRef(0);
+
+  const settleTrack = useCallback(
+    (target: number, velocity = 0) => {
+      trackAnimationRef.current?.stop();
+      const clearTrail = () =>
+        setNavigation((previous) =>
+          previous.trail.length > 0 ? { ...previous, trail: [] } : previous
+        );
+      if (reduceMotion || track.get() === target) {
+        track.set(target);
+        clearTrail();
+        return;
+      }
+      trackAnimationRef.current = animate(track, target, {
+        type: "spring",
+        bounce: 0,
+        duration: SLIDE_DURATION,
+        velocity: Math.min(6, Math.max(-6, velocity)),
+        onComplete: clearTrail,
+      });
+    },
+    [reduceMotion, track]
+  );
+  useEffect(() => () => trackAnimationRef.current?.stop(), []);
+
+  // 当前图片由外部决定（按钮、手势或受控的 index），这里换算成轨道上的前后关系
+  const resolveDirection = () => {
+    const hinted = directionRef.current;
+    directionRef.current = 0;
+    if (hinted !== 0 && getItemAt(hinted)?.id === currentId) return hinted;
+    return items.findIndex((item) => item.id === currentId) < currentIndex
+      ? -1
+      : 1;
+  };
+  const resolveDirectionRef = useRef(resolveDirection);
+  useLayoutEffect(() => {
+    resolveDirectionRef.current = resolveDirection;
   });
+  const navigationId = navigation.id;
+  useLayoutEffect(() => {
+    if (currentId === navigationId) return;
+    const direction = resolveDirectionRef.current();
+    setIsZoomed(false);
+    setNavigation((previous) => ({
+      id: currentId,
+      position: previous.position + direction,
+      trail: [
+        ...previous.trail,
+        { position: previous.position, id: previous.id },
+      ],
+    }));
+  }, [currentId, navigationId]);
+
+  useEffect(() => {
+    settleTrack(position, releaseVelocityRef.current);
+    releaseVelocityRef.current = 0;
+  }, [position, settleTrack]);
+
+  /** 切换到相邻的图片；没有更多图片时回到原位 */
+  const navigate = (direction: 1 | -1, velocity = 0) => {
+    const next = getItemAt(direction);
+    settleTrack(position, velocity);
+    if (!next || !isPresent) return;
+    directionRef.current = direction;
+    releaseVelocityRef.current = velocity;
+    onCurrentChange?.(next.id);
+  };
+  const navigateRef = useRef(navigate);
+  useEffect(() => {
+    navigateRef.current = navigate;
+  });
+
+  const swipeStartRef = useRef<number | null>(null);
+  const getStride = () =>
+    (surfaceRef.current?.clientWidth ?? window.innerWidth) + SLIDE_GAP;
+  const horizontalSwipe: HorizontalSwipeHandlers | undefined = hasMultiple
+    ? {
+        onMove: (deltaX) => {
+          if (swipeStartRef.current === null) {
+            // 切换动画途中可以直接接住继续滑动
+            trackAnimationRef.current?.stop();
+            swipeStartRef.current = track.get();
+          }
+          const value = swipeStartRef.current - deltaX / getStride();
+          const min = getItemAt(-1) ? position - 1 : position;
+          const max = getItemAt(1) ? position + 1 : position;
+          const bounded = Math.min(max, Math.max(min, value));
+          track.set(bounded + (value - bounded) * 0.35);
+        },
+        onEnd: ({ velocityX, cancelled }) => {
+          swipeStartRef.current = null;
+          const offset = track.get() - position;
+          const velocity = -velocityX / getStride();
+          const isFlick = Math.abs(velocityX) > SWIPE_VELOCITY;
+          const shouldNavigate =
+            !cancelled &&
+            (isFlick
+              ? Math.sign(velocity) === Math.sign(offset)
+              : Math.abs(offset) > SWIPE_DISTANCE_RATIO);
+          if (shouldNavigate) navigate(offset > 0 ? 1 : -1, velocity);
+          else settleTrack(position, velocity);
+        },
+      }
+    : undefined;
+
+  // 触控板横向滑动切换。在捕获阶段处理，避免同一次滑动被当作缩放
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface || !isPresent || !hasMultiple) return;
+    let lastTime = 0;
+    let distance = 0;
+    let handled = false;
+    const handleWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || (controlsRef.current?.scale.get() ?? 1) > 1.001) {
+        return;
+      }
+      const continuing = event.timeStamp - lastTime < WHEEL_SWIPE_IDLE;
+      const isHorizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+      if (!isHorizontal && !continuing) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!continuing) {
+        distance = 0;
+        handled = false;
+      }
+      lastTime = event.timeStamp;
+      // 松手后的惯性滚动不会重复触发
+      if (handled) return;
+      distance +=
+        event.deltaX * (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 40);
+      if (Math.abs(distance) >= WHEEL_SWIPE_DISTANCE) {
+        handled = true;
+        navigateRef.current(distance > 0 ? 1 : -1);
+      }
+    };
+    const options = { capture: true, passive: false } as const;
+    surface.addEventListener("wheel", handleWheel, options);
+    return () => surface.removeEventListener("wheel", handleWheel, options);
+  }, [hasMultiple, isPresent]);
+
+  useEffect(() => {
+    setIsExpanded(true);
+  }, []);
+
+  // 退场途中被重新打开时 Radix 不会再次自动聚焦
+  useEffect(() => {
+    if (isPresent) surfaceRef.current?.focus({ preventScroll: true });
+  }, [isPresent]);
+
+  usePreventScroll({ enabled: isPresent, ignoreTarget: ignoreButtonTarget });
+
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    const direction =
+      event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    const hasModifier = event.ctrlKey || event.metaKey || event.altKey;
+    // 放大后方向键用于平移图片
+    if (hasMultiple && direction !== 0 && !hasModifier && !isZoomed) {
+      event.preventDefault();
+      // 长按时等上一次切换过半再继续，避免图片一闪而过
+      if (event.repeat && Math.abs(track.get() - position) > 0.5) return;
+      navigate(direction);
+      return;
+    }
+    if (controlsRef.current?.handleKey(event)) event.preventDefault();
+  };
+
+  const slides = new Map<number, LightboxItem>();
+  for (const offset of [-1, 0, 1]) {
+    const item = getItemAt(offset);
+    if (item) slides.set(position + offset, item);
+  }
+  for (const passed of navigation.trail) {
+    const item = items.find(({ id }) => id === passed.id);
+    if (item && passed.position !== position) {
+      slides.set(passed.position, item);
+    }
+  }
+
+  const canGoPrevious = getItemAt(-1) !== undefined;
+  const canGoNext = getItemAt(1) !== undefined;
 
   return (
     <Dialog.Content
@@ -517,9 +930,7 @@ function ImageLightbox({
       }}
       // 焦点由 ImageViewer 在关闭时立即交还给缩略图
       onCloseAutoFocus={(event) => event.preventDefault()}
-      onKeyDown={(event) => {
-        if (handleKey(event)) event.preventDefault();
-      }}
+      onKeyDown={handleKeyDown}
     >
       <motion.div
         ref={surfaceRef}
@@ -532,13 +943,15 @@ function ImageLightbox({
         )}
         onClick={(event) => event.stopPropagation()}
       >
-        <Dialog.Title className="sr-only">{labels.lightbox(alt)}</Dialog.Title>
+        <Dialog.Title className="sr-only">
+          {labels.lightbox(currentItem.alt)}
+        </Dialog.Title>
         <motion.div
           aria-hidden
           className={cn(
             "absolute inset-0 bg-black/60 dark:bg-black/70",
-            overlayBlur && "backdrop-blur-sm",
-            overlayClassName
+            currentItem.overlayBlur && "backdrop-blur-sm",
+            currentItem.overlayClassName
           )}
           style={{ opacity: overlayOpacity }}
           initial={{ opacity: 0 }}
@@ -547,48 +960,47 @@ function ImageLightbox({
           transition={{ duration: 0.4, ease: "easeOut" }}
         />
 
-        <div className="absolute inset-0 flex items-center justify-center">
-          <motion.div
-            style={{ x, y, scale }}
-            initial={{ opacity: initialMorph ? 1 : 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: reduceMotion || !initialMorph ? 0 : 1 }}
-            transition={{ duration: FADE_DURATION }}
-          >
-            <SmoothCorners
-              asChild
-              radius={smoothCornerRadius}
-              smoothing={smoothCornerSmoothing}
-              disabled={smoothCornersDisabled}
-            >
-              <img
-                ref={imageRef}
-                src={highResSrc && highResReady ? highResSrc : src}
-                alt={alt || ""}
-                title={title}
-                width={size.width}
-                height={size.height}
-                draggable={selectable}
-                className={cn(
-                  "block max-w-none object-contain shadow-2xl",
-                  !selectable && "select-none",
-                  roundedClassName,
-                  imageClassName
-                )}
+        <motion.div className="absolute inset-0" style={{ x: trackX }}>
+          {[...slides].map(([slidePosition, item]) => {
+            const active = slidePosition === position;
+            return (
+              <div
+                key={`${slidePosition}:${item.id}`}
+                aria-hidden={!active || undefined}
+                className="absolute inset-y-0 flex w-full items-center justify-center"
                 style={{
-                  // 与缩略图重合时不带阴影，避免首尾出现跳变
-                  boxShadow: isPresent && isExpanded ? undefined : "none",
-                  transition: "box-shadow 0.3s ease-out",
-                  ...(!selectable && { WebkitTouchCallout: "none" }),
+                  left: `calc(${slidePosition * 100}% + ${slidePosition * SLIDE_GAP}px)`,
                 }}
-                loading="eager"
-              />
-            </SmoothCorners>
-          </motion.div>
-        </div>
+              >
+                <LightboxSlide
+                  item={item}
+                  active={active}
+                  isPresent={isPresent}
+                  morphIn={active && !isExpanded}
+                  isExpanded={isExpanded}
+                  revealThumbnail={item.id !== entryId}
+                  reduceMotion={reduceMotion}
+                  labels={labels}
+                  surfaceRef={surfaceRef}
+                  controlsRef={controlsRef}
+                  horizontalSwipe={horizontalSwipe}
+                  onClose={onClose}
+                  onExited={() => safeToRemove?.()}
+                  onZoomedChange={setIsZoomed}
+                  onDismissProgress={(progress) => {
+                    // 退场时遮罩由 exit 动画接管
+                    if (isPresent) {
+                      overlayOpacity.set(1 - progress * DISMISS_OVERLAY_FADE);
+                    }
+                  }}
+                />
+              </div>
+            );
+          })}
+        </motion.div>
 
         <motion.div
-          className="absolute top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))]"
+          className="pointer-events-none absolute inset-0"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -596,15 +1008,131 @@ function ImageLightbox({
         >
           <Dialog.Close
             aria-label={labels.close}
-            className="flex size-10 cursor-pointer items-center justify-center rounded-full bg-black/45 text-white/90 outline-none transition-colors hover:bg-black/65 hover:text-white focus-visible:ring-2 focus-visible:ring-white/80"
+            className={cn(
+              lightboxButtonClassName,
+              "top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))]"
+            )}
           >
             <X aria-hidden className="size-5" />
           </Dialog.Close>
+
+          {hasMultiple && (
+            <>
+              {/* 到头时用 aria-disabled 而不是 disabled，避免按钮失去焦点后键盘操作中断 */}
+              <button
+                type="button"
+                aria-label={labels.previous}
+                aria-disabled={!canGoPrevious || undefined}
+                className={cn(
+                  lightboxButtonClassName,
+                  "left-[max(1rem,env(safe-area-inset-left))] max-sm:bottom-[max(1rem,env(safe-area-inset-bottom))] sm:top-1/2 sm:-translate-y-1/2"
+                )}
+                onClick={() => navigate(-1)}
+              >
+                <ChevronLeft aria-hidden className="size-5" />
+              </button>
+              <button
+                type="button"
+                aria-label={labels.next}
+                aria-disabled={!canGoNext || undefined}
+                className={cn(
+                  lightboxButtonClassName,
+                  "right-[max(1rem,env(safe-area-inset-right))] max-sm:bottom-[max(1rem,env(safe-area-inset-bottom))] sm:top-1/2 sm:-translate-y-1/2"
+                )}
+                onClick={() => navigate(1)}
+              >
+                <ChevronRight aria-hidden className="size-5" />
+              </button>
+              <div className="absolute inset-x-0 bottom-[max(1rem,env(safe-area-inset-bottom))] flex h-10 items-center justify-center">
+                <span
+                  aria-hidden
+                  className="rounded-full bg-black/45 px-3 py-1 text-sm text-white/90 tabular-nums"
+                >
+                  {currentIndex + 1} / {items.length}
+                </span>
+                <span aria-live="polite" className="sr-only">
+                  {labels.position(currentIndex + 1, items.length)}{" "}
+                  {currentItem.alt}
+                </span>
+              </div>
+            </>
+          )}
         </motion.div>
       </motion.div>
     </Dialog.Content>
   );
 }
+
+interface LightboxPortalProps {
+  items: LightboxItem[];
+  /** 当前图片，为 null 时关闭灯箱 */
+  currentId: string | null;
+  loop?: boolean;
+  labels: ImageViewerLabels;
+  onCurrentChange?: (id: string) => void;
+  onClose: () => void;
+  onExitComplete: () => void;
+}
+
+/** 把灯箱挂载到 body，并处理打开、关闭与退场 */
+function LightboxPortal({
+  items,
+  currentId,
+  loop = false,
+  labels,
+  onCurrentChange,
+  onClose,
+  onExitComplete,
+}: LightboxPortalProps) {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  if (!mounted) return null;
+  const isOpen = currentId !== null;
+
+  return createPortal(
+    // 使用 Radix Dialog 处理焦点范围与 Esc，嵌套在其他弹窗中时只关闭最上层
+    <Dialog.Root
+      open={isOpen}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <AnimatePresence onExitComplete={onExitComplete}>
+        {isOpen && (
+          <ImageLightbox
+            key="lightbox"
+            items={items}
+            currentId={currentId}
+            loop={loop}
+            labels={labels}
+            onCurrentChange={onCurrentChange}
+            onClose={onClose}
+          />
+        )}
+      </AnimatePresence>
+    </Dialog.Root>,
+    document.body
+  );
+}
+
+interface ImageViewerGroupContextValue {
+  /** 灯箱当前显示的图片，关闭时为 null */
+  currentId: string | null;
+  /** 需要隐藏缩略图的图片，退场动画结束后才清空 */
+  hiddenId: string | null;
+  /** 当前图片与它的前后两张，需要立即加载 */
+  preloadIds: ReadonlySet<string>;
+  labels: Partial<ImageViewerLabels> | undefined;
+  setItem: (item: LightboxItem) => void;
+  removeItem: (id: string) => void;
+  open: (id: string) => void;
+}
+
+const ImageViewerGroupContext =
+  createContext<ImageViewerGroupContextValue | null>(null);
 
 /**
  * ImageViewer — 图片查看器组件
@@ -616,6 +1144,7 @@ function ImageLightbox({
  * - 缩略图悬浮缩放动效（可选）
  * - 图片加载骨架屏、加载失败占位符
  * - 支持 `string` URL 或 `Blob` 作为图片源
+ * - 用 `ImageViewerGroup` 包裹多个 ImageViewer，即可在灯箱中左右切换
  *
  * 组件自身不带外边距，需要间距时通过 `wrapperClassName` 设置。
  *
@@ -675,24 +1204,26 @@ export function ImageViewer({
   onError,
   ...props
 }: ImageViewerProps) {
-  const labels = { ...DEFAULT_IMAGE_VIEWER_LABELS, ...labelsProp };
+  const id = useId();
+  const group = useContext(ImageViewerGroupContext);
+  const labels = {
+    ...DEFAULT_IMAGE_VIEWER_LABELS,
+    ...group?.labels,
+    ...labelsProp,
+  };
   const [imageError, setImageError] = useState(false);
   const [imageLoading, setImageLoading] = useState(true);
   const [skeletonVisible, setSkeletonVisible] = useState(true);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [imageDimensions, setImageDimensions] =
     useState<ImageDimensions | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const anchorRef = useRef<HTMLSpanElement | null>(null);
   // 灯箱从打开到退场结束期间隐藏缩略图，画面中始终只有一张图
   const [thumbnailHidden, setThumbnailHidden] = useState(false);
   const canHover = useHoverSupport();
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   useEffect(() => {
     if (src instanceof Blob) {
@@ -736,7 +1267,10 @@ export function ImageViewer({
 
   const canPreview =
     enableLightbox && !imageError && currentImageDimensions !== null;
-  const isOpen = (openProp ?? uncontrolledOpen) && canPreview;
+  const groupCurrentId = group?.currentId ?? null;
+  const isOpen = group
+    ? groupCurrentId === id
+    : (openProp ?? uncontrolledOpen) && canPreview;
 
   const setOpen = useCallback(
     (next: boolean) => {
@@ -749,13 +1283,74 @@ export function ImageViewer({
 
   // 关闭后立即交还焦点，不等退场动画结束
   const wasOpenRef = useRef(false);
+  const inGroup = group !== null;
   useEffect(() => {
-    if (isOpen) setThumbnailHidden(true);
-    if (wasOpenRef.current && !isOpen) {
-      triggerRef.current?.focus({ preventScroll: true });
-    }
+    if (wasOpenRef.current === isOpen) return;
     wasOpenRef.current = isOpen;
-  }, [isOpen]);
+    if (inGroup) onOpenChange?.(isOpen);
+    else if (isOpen) setThumbnailHidden(true);
+    // 组内切换到其他图片时灯箱仍然打开，焦点留在灯箱中
+    if (!isOpen && groupCurrentId === null) {
+      // 加载失败的图片没有按钮，把焦点放到它的提示上，不丢失键盘位置
+      (triggerRef.current ?? anchorRef.current)?.focus({ preventScroll: true });
+    }
+  }, [groupCurrentId, inGroup, isOpen, onOpenChange]);
+
+  const resolvedLightboxRounded = lightboxRounded ?? rounded;
+  const lightboxItem = useMemo<LightboxItem | null>(
+    () =>
+      enableLightbox && hasSource
+        ? {
+            id,
+            anchorRef,
+            thumbnailRef: imageRef,
+            src: resolvedSrc,
+            highResSrc: lightboxSrc,
+            alt,
+            title,
+            dimensions: currentImageDimensions,
+            failed: imageError,
+            padding: paddingValue,
+            rounded: resolvedLightboxRounded,
+            smoothCorners,
+            smoothCornerSmoothing,
+            imageClassName: lightboxClassName,
+            overlayClassName,
+            overlayBlur,
+            selectable,
+          }
+        : null,
+    [
+      alt,
+      currentImageDimensions,
+      enableLightbox,
+      hasSource,
+      id,
+      imageError,
+      lightboxClassName,
+      lightboxSrc,
+      overlayBlur,
+      overlayClassName,
+      paddingValue,
+      resolvedLightboxRounded,
+      resolvedSrc,
+      selectable,
+      smoothCornerSmoothing,
+      smoothCorners,
+      title,
+    ]
+  );
+
+  const setGroupItem = group?.setItem;
+  const removeGroupItem = group?.removeItem;
+  useEffect(() => {
+    if (lightboxItem) setGroupItem?.(lightboxItem);
+    else removeGroupItem?.(id);
+  }, [id, lightboxItem, removeGroupItem, setGroupItem]);
+  useEffect(() => () => removeGroupItem?.(id), [id, removeGroupItem]);
+
+  const isThumbnailHidden =
+    isOpen || (group ? group.hiddenId === id : thumbnailHidden);
 
   const shouldSmoothInlineCorners =
     smoothCorners && canUseSmoothCorners(rounded);
@@ -771,6 +1366,7 @@ export function ImageViewer({
         disabled={!shouldSmoothInlineCorners}
       >
         <span
+          ref={anchorRef}
           className={cn(
             "inline-block w-full border border-dashed border-muted-foreground/30 bg-muted/20 p-4 text-center text-sm text-muted-foreground",
             inlineRoundedClass,
@@ -792,8 +1388,10 @@ export function ImageViewer({
         disabled={!shouldSmoothInlineCorners}
       >
         <span
+          ref={anchorRef}
+          tabIndex={-1}
           className={cn(
-            "inline-flex w-full flex-col items-center justify-center border border-muted-foreground/20 bg-muted/10 p-8 text-center",
+            "inline-flex w-full flex-col items-center justify-center outline-none border border-muted-foreground/20 bg-muted/10 p-8 text-center",
             inlineRoundedClass,
             wrapperClassName
           )}
@@ -815,7 +1413,6 @@ export function ImageViewer({
     );
   }
 
-  const resolvedLightboxRounded = lightboxRounded ?? rounded;
   const reserved = getReservedSize(aspectRatio, width, height);
   const sizeStyle: React.CSSProperties = {
     maxHeight: formatSize(maxHeight),
@@ -912,7 +1509,7 @@ export function ImageViewer({
             style={{
               ...(imageLoading && reserved.style),
               ...sizeStyle,
-              opacity: imageLoading || isOpen || thumbnailHidden ? 0 : 1,
+              opacity: imageLoading || isThumbnailHidden ? 0 : 1,
               filter: imageLoading ? "blur(6px)" : "none",
               // 只用于加载完成时的淡入，灯箱开关时需要立即隐藏或显示
               transition: skeletonVisible
@@ -921,7 +1518,8 @@ export function ImageViewer({
               ...(!selectable && { WebkitTouchCallout: "none" }),
               ...style,
             }}
-            loading={loading}
+            // 组内即将查看的图片可能还没有滚动到可视区域，提前加载
+            loading={group?.preloadIds.has(id) ? "eager" : loading}
             onLoad={(event) => {
               setImageDimensions({
                 src: resolvedSrc,
@@ -952,7 +1550,10 @@ export function ImageViewer({
 
   return (
     <MotionConfig reducedMotion="user">
-      <span className={cn("inline-block w-full", wrapperClassName)}>
+      <span
+        ref={anchorRef}
+        className={cn("inline-block w-full", wrapperClassName)}
+      >
         <SmoothCorners
           asChild
           radius={inlineSmoothCornerRadius}
@@ -985,7 +1586,9 @@ export function ImageViewer({
                   : undefined
               }
               onClick={() => {
-                if (canPreview) setOpen(true);
+                if (!canPreview) return;
+                if (group) group.open(id);
+                else setOpen(true);
               }}
             >
               {inlineContent}
@@ -1001,42 +1604,179 @@ export function ImageViewer({
         </SmoothCorners>
       </span>
 
-      {mounted &&
-        createPortal(
-          // 使用 Radix Dialog 处理焦点范围与 Esc，嵌套在其他弹窗中时只关闭最上层
-          <Dialog.Root open={isOpen} onOpenChange={setOpen}>
-            <AnimatePresence onExitComplete={() => setThumbnailHidden(false)}>
-              {isOpen && resolvedSrc && currentImageDimensions && (
-                <ImageLightbox
-                  key="lightbox"
-                  src={resolvedSrc}
-                  highResSrc={lightboxSrc}
-                  alt={alt}
-                  title={title}
-                  thumbnailRef={imageRef}
-                  dimensions={currentImageDimensions}
-                  padding={paddingValue}
-                  roundedClassName={roundedClasses[resolvedLightboxRounded]}
-                  smoothCornerRadius={
-                    smoothCornerRadii[resolvedLightboxRounded]
-                  }
-                  smoothCornerSmoothing={smoothCornerSmoothing}
-                  smoothCornersDisabled={
-                    !smoothCorners ||
-                    !canUseSmoothCorners(resolvedLightboxRounded)
-                  }
-                  imageClassName={lightboxClassName}
-                  overlayClassName={overlayClassName}
-                  overlayBlur={overlayBlur}
-                  selectable={selectable}
-                  labels={labels}
-                  onClose={closeLightbox}
-                />
-              )}
-            </AnimatePresence>
-          </Dialog.Root>,
-          document.body
-        )}
+      {!group && (
+        <LightboxPortal
+          items={lightboxItem ? [lightboxItem] : []}
+          currentId={isOpen ? id : null}
+          labels={labels}
+          onClose={closeLightbox}
+          onExitComplete={() => setThumbnailHidden(false)}
+        />
+      )}
     </MotionConfig>
+  );
+}
+
+/** ImageViewerGroup 组件的属性 */
+export interface ImageViewerGroupProps {
+  /** 任意布局，其中的 ImageViewer 按页面顺序组成一组 */
+  children: React.ReactNode;
+  /**
+   * 切换到最后一张后是否回到第一张
+   * @default false
+   */
+  loop?: boolean;
+  /**
+   * 灯箱当前显示第几张（受控），从 0 开始，`null` 表示关闭。
+   * 只计算有图片地址且启用了灯箱的 ImageViewer；不传时由组件自行管理
+   */
+  index?: number | null;
+  /** 打开、切换或关闭灯箱时的回调，关闭时参数为 `null` */
+  onIndexChange?: (index: number | null) => void;
+  /**
+   * 界面文案（用于国际化），同时作为组内所有 ImageViewer 的默认文案；
+   * 未传入的字段使用 `DEFAULT_IMAGE_VIEWER_LABELS`
+   */
+  labels?: Partial<ImageViewerLabels>;
+}
+
+/** 按页面中的先后顺序排列，与挂载顺序无关 */
+const sortByDocumentOrder = (items: LightboxItem[]) =>
+  [...items].sort((a, b) => {
+    const from = a.anchorRef.current;
+    const to = b.anchorRef.current;
+    if (!from || !to || from === to) return 0;
+    return from.compareDocumentPosition(to) & Node.DOCUMENT_POSITION_FOLLOWING
+      ? -1
+      : 1;
+  });
+
+/**
+ * ImageViewerGroup — 让多个 ImageViewer 共用一个灯箱，可以左右切换
+ *
+ * - 左右按钮、键盘 `←` / `→`、左右滑动（触屏与鼠标）、触控板横向滑动切换
+ * - 放大后拖动与方向键用于平移，缩小后恢复切换
+ * - 关闭时回到当前图片对应的缩略图；缩略图在屏幕外时会先滚动到可视区域
+ * - 自身不渲染任何元素，不影响布局
+ *
+ * @example
+ * ```tsx
+ * <ImageViewerGroup>
+ *   <div className="grid grid-cols-3 gap-3">
+ *     <ImageViewer src="/a.jpg" alt="A" />
+ *     <ImageViewer src="/b-small.jpg" lightboxSrc="/b.jpg" alt="B" />
+ *     <ImageViewer src="/c.jpg" alt="C" />
+ *   </div>
+ * </ImageViewerGroup>
+ *
+ * // 从外部打开第 3 张
+ * const [index, setIndex] = useState<number | null>(null);
+ * <ImageViewerGroup index={index} onIndexChange={setIndex}>…</ImageViewerGroup>
+ * ```
+ */
+export function ImageViewerGroup({
+  children,
+  loop = false,
+  index,
+  onIndexChange,
+  labels,
+}: ImageViewerGroupProps) {
+  const [items, setItems] = useState<LightboxItem[]>([]);
+  const [uncontrolledId, setUncontrolledId] = useState<string | null>(null);
+  const [hiddenId, setHiddenId] = useState<string | null>(null);
+
+  const currentIndex =
+    index === undefined
+      ? items.findIndex((item) => item.id === uncontrolledId)
+      : (index ?? -1);
+  const currentId = items[currentIndex]?.id ?? null;
+
+  const latestRef = useRef({ items, index, onIndexChange });
+  useEffect(() => {
+    latestRef.current = { items, index, onIndexChange };
+  });
+
+  const changeCurrent = useCallback(
+    (id: string | null, ordered = latestRef.current.items) => {
+      const latest = latestRef.current;
+      if (latest.index === undefined) setUncontrolledId(id);
+      latest.onIndexChange?.(
+        id === null ? null : ordered.findIndex((item) => item.id === id)
+      );
+    },
+    []
+  );
+  const close = useCallback(() => changeCurrent(null), [changeCurrent]);
+
+  const setItem = useCallback((item: LightboxItem) => {
+    setItems((previous) =>
+      previous.some(({ id }) => id === item.id)
+        ? previous.map((existing) => (existing.id === item.id ? item : existing))
+        : sortByDocumentOrder([...previous, item])
+    );
+  }, []);
+  const removeItem = useCallback((id: string) => {
+    setItems((previous) => previous.filter((item) => item.id !== id));
+  }, []);
+  const open = useCallback(
+    (id: string) => {
+      // 图片可能在挂载后调整过顺序，打开时重新排列
+      const ordered = sortByDocumentOrder(latestRef.current.items);
+      setItems(ordered);
+      changeCurrent(id, ordered);
+    },
+    [changeCurrent]
+  );
+
+  // 正在查看的图片被移除时关闭灯箱
+  useEffect(() => {
+    if (uncontrolledId !== null && currentId === null) close();
+  }, [close, currentId, uncontrolledId]);
+
+  // 关闭后保留到退场动画结束，由 onExitComplete 清空
+  useEffect(() => {
+    if (currentId !== null) setHiddenId(currentId);
+  }, [currentId]);
+
+  const preloadIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (currentId === null) return ids;
+    for (const offset of [-1, 0, 1]) {
+      const target = currentIndex + offset;
+      const item =
+        items[loop ? (target + items.length) % items.length : target];
+      if (item) ids.add(item.id);
+    }
+    return ids;
+  }, [currentId, currentIndex, items, loop]);
+
+  const context = useMemo<ImageViewerGroupContextValue>(
+    () => ({
+      currentId,
+      hiddenId,
+      preloadIds,
+      labels,
+      setItem,
+      removeItem,
+      open,
+    }),
+    [currentId, hiddenId, labels, open, preloadIds, removeItem, setItem]
+  );
+
+  return (
+    <ImageViewerGroupContext.Provider value={context}>
+      {children}
+      <MotionConfig reducedMotion="user">
+        <LightboxPortal
+          items={items}
+          currentId={currentId}
+          loop={loop}
+          labels={{ ...DEFAULT_IMAGE_VIEWER_LABELS, ...labels }}
+          onCurrentChange={changeCurrent}
+          onClose={close}
+          onExitComplete={() => setHiddenId(null)}
+        />
+      </MotionConfig>
+    </ImageViewerGroupContext.Provider>
   );
 }

@@ -83,7 +83,7 @@ v1 快照不会再更新。组件之间的依赖（如 `@qiuye-ui/smooth-corners
 | [Color Picker](https://ui.qiuyedx.com/components/color-picker)                       | `color-picker`            | HSV 取色器，支持 Alpha、触控、预设色、最近颜色和 Popover / Inline 模式。               |
 | [Dot Glass](https://ui.qiuyedx.com/components/dot-glass)                             | `dot-glass`               | 点阵开孔毛玻璃效果，用于 Header、Navbar 等前景容器。                                   |
 | [Dual State Toggle](https://ui.qiuyedx.com/components/dual-state-toggle)             | `dual-state-toggle`       | 双状态图标按钮，内置按压反馈和多种图标过渡。                                           |
-| [Image Viewer](https://ui.qiuyedx.com/components/image-viewer)                       | `image-viewer`            | 图片查看器，支持灯箱、缩放、平移、触控和加载过渡。                                     |
+| [Image Viewer](https://ui.qiuyedx.com/components/image-viewer)                       | `image-viewer`            | 图片查看器，支持灯箱、多图切换、缩放、平移、触控和加载过渡。                           |
 | [Markdown Renderer](https://ui.qiuyedx.com/components/markdown-renderer)             | `markdown-renderer`       | Markdown 渲染器，支持 GFM、代码高亮、Mermaid、图片预览和自定义 Widget。                |
 | [Matrix Effect](https://ui.qiuyedx.com/components/matrix-effect)                     | `matrix-effect`           | 可组合的 Canvas 矩阵效果管线，支持图像采样、圆点矩阵、ASCII 和自定义渲染。             |
 | [Responsive Tabs](https://ui.qiuyedx.com/components/responsive-tabs)                 | `responsive-tabs`         | 空间充足时单行等分、放不下时横向滚动，支持固定网格、边缘遮罩和选中态动画。             |

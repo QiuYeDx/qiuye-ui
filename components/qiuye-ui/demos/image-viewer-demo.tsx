@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ImageViewer } from "../image-viewer";
+import { ImageViewer, ImageViewerGroup } from "../image-viewer";
 import {
   Card,
   CardContent,
@@ -25,7 +25,52 @@ const thumbnailSrc =
 const originalSrc =
   "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?auto=format&fit=crop&w=2400&q=80";
 
+const unsplash = (id: string, width: number) =>
+  `https://images.unsplash.com/photo-${id}?auto=format&fit=crop&w=${width}&q=80`;
+
+const galleryPhotos = [
+  { id: "1500530855697-b586d89ba3ee", alt: "荒漠公路" },
+  { id: "1482192596544-9eb780fc7f66", alt: "云雾森林" },
+  { id: "1506905925346-21bda4d32df4", alt: "山脉日出" },
+  { id: "1441974231531-c6227db76b6e", alt: "林间阳光" },
+  { id: "1507525428034-b723cf961d3e", alt: "海边沙滩" },
+  { id: "1470071459604-3b5ec3a7fe05", alt: "晨雾山谷" },
+];
+
 const sourceCodes = {
+  group: `import { useState } from "react";
+import {
+  ImageViewer,
+  ImageViewerGroup,
+} from "@/components/qiuye-ui/image-viewer";
+import { Button } from "@/components/ui/button";
+
+function GalleryDemo({ photos }) {
+  // 不需要从外部控制时，index 与 onIndexChange 都可以省略
+  const [index, setIndex] = useState<number | null>(null);
+
+  return (
+    <>
+      <ImageViewerGroup index={index} onIndexChange={setIndex}>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {photos.map((photo) => (
+            <ImageViewer
+              key={photo.src}
+              src={photo.src}
+              lightboxSrc={photo.largeSrc}
+              alt={photo.alt}
+              aspectRatio={4 / 3}
+              className="aspect-4/3 w-full"
+            />
+          ))}
+        </div>
+      </ImageViewerGroup>
+      <Button variant="outline" size="sm" onClick={() => setIndex(0)}>
+        从第一张开始看
+      </Button>
+    </>
+  );
+}`,
   basic: `import { ImageViewer } from "@/components/qiuye-ui/image-viewer";
 
 <ImageViewer
@@ -204,6 +249,32 @@ function ControlledDemo() {
   );
 }
 
+function GalleryDemo() {
+  const [index, setIndex] = useState<number | null>(null);
+
+  return (
+    <div className="space-y-4">
+      <ImageViewerGroup index={index} onIndexChange={setIndex}>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {galleryPhotos.map((photo) => (
+            <ImageViewer
+              key={photo.id}
+              src={unsplash(photo.id, 600)}
+              lightboxSrc={unsplash(photo.id, 2000)}
+              alt={photo.alt}
+              aspectRatio={4 / 3}
+              className="aspect-4/3 w-full"
+            />
+          ))}
+        </div>
+      </ImageViewerGroup>
+      <Button variant="outline" size="sm" onClick={() => setIndex(0)}>
+        从第一张开始看
+      </Button>
+    </div>
+  );
+}
+
 export function ImageViewerDemo() {
   return (
     <div className="space-y-8">
@@ -228,6 +299,28 @@ export function ImageViewerDemo() {
               className="w-full"
             />
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div className="flex items-start justify-between">
+            <div className="space-y-1.5">
+              <CardTitle>多图切换</CardTitle>
+              <CardDescription>
+                用 ImageViewerGroup 包住多张图片，在灯箱中用按钮、方向键或左右滑动切换；关闭时回到当前图片的位置
+              </CardDescription>
+            </div>
+            <ViewSourceButton code={sourceCodes.group} title="多图切换 - 源码" />
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            <Badge variant="secondary">ImageViewerGroup</Badge>
+            <Badge variant="secondary">index</Badge>
+            <Badge variant="secondary">onIndexChange</Badge>
+          </div>
+          <GalleryDemo />
         </CardContent>
       </Card>
 

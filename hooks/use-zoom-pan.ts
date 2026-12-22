@@ -72,6 +72,19 @@ type ZoomPanTransition =
   | typeof WHEEL_TRANSITION
   | { duration: number; ease: [number, number, number, number] };
 
+/** 未放大时的左右滑动，由使用方决定如何移动内容与切换 */
+export interface HorizontalSwipeHandlers {
+  /** 滑动过程中，`deltaX` 为相对起点的位移（px） */
+  onMove: (deltaX: number) => void;
+  /** 松手或手势中断；中断时 `cancelled` 为 true，应回到原位 */
+  onEnd: (info: {
+    deltaX: number;
+    /** 松手速度（px/s） */
+    velocityX: number;
+    cancelled: boolean;
+  }) => void;
+}
+
 export interface UseZoomPanOptions {
   /** 接收手势的区域。它的中心就是变换的原点，内容需要在其中居中 */
   surfaceRef: RefObject<HTMLElement | null>;
@@ -99,6 +112,8 @@ export interface UseZoomPanOptions {
   onTap?: (info: { onContent: boolean }) => void;
   /** 未放大时用手指向下滑动并松手后触发；不传则不响应下滑 */
   onSwipeDismiss?: () => void;
+  /** 未放大时左右拖动触发；不传则不响应 */
+  horizontalSwipe?: HorizontalSwipeHandlers;
 }
 
 export interface ZoomPanControls {
@@ -138,6 +153,7 @@ export function useZoomPan({
   doubleTapScale,
   onTap,
   onSwipeDismiss,
+  horizontalSwipe,
 }: UseZoomPanOptions): ZoomPanControls {
   const x = useMotionValue(initialTransform.x);
   const y = useMotionValue(initialTransform.y);
@@ -149,9 +165,9 @@ export function useZoomPan({
   // 过渡进行中的终点。连续滚动时要基于终点继续计算，而不是中途的数值
   const targetRef = useRef<Transform | null>(null);
 
-  const callbacksRef = useRef({ onTap, onSwipeDismiss });
+  const callbacksRef = useRef({ onTap, onSwipeDismiss, horizontalSwipe });
   useEffect(() => {
-    callbacksRef.current = { onTap, onSwipeDismiss };
+    callbacksRef.current = { onTap, onSwipeDismiss, horizontalSwipe };
   });
 
   const stop = useCallback(() => {
@@ -313,14 +329,21 @@ export function useZoomPan({
     if (!enabled || !surface) return;
 
     const pointers = new Map<number, Point>();
-    let mode: "idle" | "pending" | "pan" | "pinch" | "dismiss" | "ignore" =
-      "idle";
+    let mode:
+      | "idle"
+      | "pending"
+      | "pan"
+      | "pinch"
+      | "dismiss"
+      | "swipe"
+      | "ignore" = "idle";
     let start: Point = { x: 0, y: 0 };
     let origin: Transform = { x: 0, y: 0, scale: 1 };
     let pinchDistance = 1;
     let samples: Array<Point & { time: number }> = [];
-    // 一次按下到抬起之间是否发生过拖动或捏合，用于区分随后的 click
-    let moved = false;
+    // 一次按下到抬起之间是否发生过拖动或捏合，用于区分随后的 click。
+    // 初始为 true：滑动切换会在 pointerup 时更换接收手势的内容，紧随其后的 click 不属于新的内容
+    let moved = true;
     let pressedOnContent = false;
     let pointerType = "mouse";
     let lastTap: (Point & { time: number }) | null = null;
@@ -342,7 +365,15 @@ export function useZoomPan({
     const setDragging = (dragging: boolean) => {
       surface.toggleAttribute("data-dragging", dragging);
     };
+    const endSwipe = (cancelled: boolean) => {
+      callbacksRef.current.horizontalSwipe?.onEnd({
+        deltaX: (samples[samples.length - 1]?.x ?? start.x) - start.x,
+        velocityX: cancelled ? 0 : getVelocity().x,
+        cancelled,
+      });
+    };
     const beginPinch = () => {
+      if (mode === "swipe") endSwipe(true);
       const [a, b] = [...pointers.values()];
       mode = "pinch";
       moved = true;
@@ -400,16 +431,26 @@ export function useZoomPan({
         ) {
           beginPan(point);
           mode = "dismiss";
+        } else if (
+          callbacksRef.current.horizontalSwipe &&
+          Math.abs(deltaX) > Math.abs(deltaY)
+        ) {
+          beginPan(point);
+          mode = "swipe";
         } else {
           mode = "ignore";
         }
         return;
       }
 
-      if (mode === "pan" || mode === "dismiss") {
+      if (mode === "pan" || mode === "dismiss" || mode === "swipe") {
         const now = performance.now();
         samples.push({ ...point, time: now });
         samples = samples.filter((sample) => now - sample.time < 100);
+        if (mode === "swipe") {
+          callbacksRef.current.horizontalSwipe?.onMove(point.x - start.x);
+          return;
+        }
         const nextX = origin.x + point.x - start.x;
         const nextY = origin.y + point.y - start.y;
         if (mode === "dismiss") {
@@ -533,6 +574,11 @@ export function useZoomPan({
       const endedMode = mode;
       mode = "idle";
       setDragging(false);
+
+      if (endedMode === "swipe") {
+        endSwipe(cancelled);
+        return;
+      }
 
       if (endedMode === "dismiss") {
         const velocity = getVelocity();
@@ -673,6 +719,7 @@ export function useZoomPan({
     return () => {
       window.clearTimeout(tapTimer);
       setDragging(false);
+      if (mode === "swipe") endSwipe(true);
       surface.removeEventListener("pointerdown", handlePointerDown);
       surface.removeEventListener("pointermove", handlePointerMove);
       surface.removeEventListener("pointerup", handlePointerEnd);
