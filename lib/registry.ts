@@ -3224,7 +3224,7 @@ export const componentRegistry: ComponentRegistry = {
         ],
       },
     ],
-    version: "1.4.1",
+    version: "1.4.2",
     author: "QiuYeDx",
     tags: [
       "image",
@@ -4263,7 +4263,7 @@ export const componentRegistry: ComponentRegistry = {
         ],
       },
     ],
-    version: "1.1.0",
+    version: "1.1.1",
     author: "QiuYeDx",
     tags: [
       "markdown",

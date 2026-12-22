@@ -264,9 +264,19 @@ const SLIDE_DURATION = 0.45;
 /** 滑动超过画面宽度的该比例，或松手速度（px/s）达到阈值时切换 */
 const SWIPE_DISTANCE_RATIO = 0.3;
 const SWIPE_VELOCITY = 350;
-/** 触控板横向滑动：累计位移（px）达到后切换一次，停顿一段时间（ms）后才能再次切换 */
+/** 触控板横向滑动：累计位移（px）达到后切换一次 */
 const WHEEL_SWIPE_DISTANCE = 50;
+/** 停顿超过该时长（ms）后，一定是新的一次滑动 */
 const WHEEL_SWIPE_IDLE = 160;
+/** 用最近一段时间（ms）的位移估算速度，抹平事件合并造成的逐个抖动 */
+const WHEEL_SPEED_WINDOW = 80;
+/** 速度降到峰值的该比例以下，视为进入松手后的惯性 */
+const WHEEL_DECAY_RATIO = 0.6;
+/** 惯性中速度从最低点回升到该倍数加余量（px/ms）以上，视为新的一次滑动 */
+const WHEEL_REGAIN_RATIO = 1.6;
+const WHEEL_REGAIN_SLOP = 0.25;
+/** 小于该位移（px）的反向或纵向滚动视为抖动 */
+const WHEEL_JITTER = 4;
 
 const formatSize = (value: number | string | undefined): string | undefined => {
   if (value === undefined) return undefined;
@@ -344,6 +354,62 @@ const revealInViewport = (thumbnail: HTMLElement | null) => {
     inline: "nearest",
     behavior: "instant",
   });
+};
+
+/**
+ * 从 wheel 事件中识别触控板的一次次横向滑动，每次滑动只返回一次方向，其余返回 0。
+ *
+ * 松手后系统还会发出约一秒的惯性事件，浏览器不提供手势阶段，不能靠停顿区分前后两次滑动：
+ * 连续滑动时事件从不中断。惯性的速度只会下降，因此以速度回升或反向作为新滑动的开始。
+ */
+const createWheelSwipeDetector = () => {
+  let samples: Array<{ delta: number; time: number }> = [];
+  let lastTime = -Infinity;
+  let direction = 0;
+  let distance = 0;
+  let handled = false;
+  let peak = 0;
+  /** 进入惯性后的最低速度，尚未进入惯性时为 null */
+  let valley: number | null = null;
+
+  return (delta: number, time: number): 1 | -1 | 0 => {
+    const sign = Math.sign(delta);
+    const isReversed = sign !== direction && Math.abs(delta) >= WHEEL_JITTER;
+    if (time - lastTime > WHEEL_SWIPE_IDLE || isReversed) {
+      samples = [];
+      direction = sign;
+      distance = 0;
+      handled = false;
+    }
+    lastTime = time;
+    samples = samples.filter(
+      (sample) => time - sample.time < WHEEL_SPEED_WINDOW
+    );
+    samples.push({ delta, time });
+    const speed =
+      Math.abs(samples.reduce((total, sample) => total + sample.delta, 0)) /
+      WHEEL_SPEED_WINDOW;
+
+    if (handled) {
+      if (valley === null) {
+        // 切换时手指可能仍在加速，先等速度明显回落
+        peak = Math.max(peak, speed);
+        if (speed < peak * WHEEL_DECAY_RATIO) valley = speed;
+        return 0;
+      }
+      valley = Math.min(valley, speed);
+      if (speed < valley * WHEEL_REGAIN_RATIO + WHEEL_REGAIN_SLOP) return 0;
+      distance = 0;
+      handled = false;
+    }
+
+    distance += delta;
+    if (Math.abs(distance) < WHEEL_SWIPE_DISTANCE) return 0;
+    handled = true;
+    peak = speed;
+    valley = null;
+    return distance > 0 ? 1 : -1;
+  };
 };
 
 /** 空格键需要留给灯箱内的按钮，不能被滚动拦截吞掉 */
@@ -851,31 +917,28 @@ function ImageLightbox({
   useEffect(() => {
     const surface = surfaceRef.current;
     if (!surface || !isPresent || !hasMultiple) return;
-    let lastTime = 0;
-    let distance = 0;
-    let handled = false;
+    const detectSwipe = createWheelSwipeDetector();
+    let lastSwipeTime = -Infinity;
     const handleWheel = (event: WheelEvent) => {
       if (event.ctrlKey || (controlsRef.current?.scale.get() ?? 1) > 1.001) {
         return;
       }
-      const continuing = event.timeStamp - lastTime < WHEEL_SWIPE_IDLE;
       const isHorizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
-      if (!isHorizontal && !continuing) return;
+      // 横向滑动末尾的零星纵向位移不当作缩放；真正的纵向滚动立即交给缩放
+      const isSwipeNoise =
+        event.timeStamp - lastSwipeTime < WHEEL_SWIPE_IDLE &&
+        Math.abs(event.deltaY) < WHEEL_JITTER;
+      if (!isHorizontal && !isSwipeNoise) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!continuing) {
-        distance = 0;
-        handled = false;
-      }
-      lastTime = event.timeStamp;
-      // 松手后的惯性滚动不会重复触发
-      if (handled) return;
-      distance +=
-        event.deltaX * (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 40);
-      if (Math.abs(distance) >= WHEEL_SWIPE_DISTANCE) {
-        handled = true;
-        navigateRef.current(distance > 0 ? 1 : -1);
-      }
+      if (!isHorizontal) return;
+      lastSwipeTime = event.timeStamp;
+      const direction = detectSwipe(
+        event.deltaX *
+          (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 40),
+        event.timeStamp
+      );
+      if (direction !== 0) navigateRef.current(direction);
     };
     const options = { capture: true, passive: false } as const;
     surface.addEventListener("wheel", handleWheel, options);
