@@ -16,7 +16,7 @@ import {
   useIsPresent,
   useReducedMotion,
 } from "motion/react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -27,6 +27,33 @@ export type TourPlacement = "top" | "right" | "bottom" | "left";
 /** Tour 弹层在交叉轴上的对齐方式 */
 export type TourAlign = "start" | "center" | "end";
 
+/**
+ * 步骤切换的方向
+ * - `"next"` / `"previous"`：前进 / 后退，外部修改 `currentStep` 时按下标大小判断
+ * - `"open"`：打开 Tour 时进入的第一个步骤
+ */
+export type TourStepDirection = "next" | "previous" | "open";
+
+/** `beforeEnter` 的上下文 */
+export interface TourBeforeEnterContext {
+  /** 即将进入的步骤下标 */
+  stepIndex: number;
+  /** 切换前所在的步骤下标，打开 Tour 时为 `null` */
+  previousStepIndex: number | null;
+  /** 切换方向 */
+  direction: TourStepDirection;
+  /** 准备期间 Tour 被关闭、卸载或改去其他步骤时触发，可传给 `fetch` 等异步操作 */
+  signal: AbortSignal;
+}
+
+/** `onStepChange` 的附加信息 */
+export interface TourStepChangeDetails {
+  /** 切换前所在的步骤下标 */
+  previousStepIndex: number;
+  /** 切换方向 */
+  direction: "next" | "previous";
+}
+
 /** 单个 Tour 引导步骤的配置 */
 export interface TourStep {
   /** 步骤唯一标识，不传时使用步骤下标生成稳定 fallback */
@@ -36,6 +63,8 @@ export interface TourStep {
    * - 传入 `string` 时使用 `document.querySelector` 查询，如 `"#sidebar"`
    * - 传入 `HTMLElement` 时直接作为目标
    * - 传入函数时每次测量都会重新执行，适合动态渲染目标
+   *
+   * 目标暂时不存在或被隐藏时会显示提示，出现后自动滚动并高亮
    */
   target: string | HTMLElement | (() => HTMLElement | null);
   /** Popover 标题 */
@@ -60,9 +89,29 @@ export interface TourStep {
   spotlightRadius?: number;
   /** 当前步骤 Popover 的额外 className */
   popoverClassName?: string;
-  /** 进入当前步骤后的回调 */
+  /**
+   * 进入步骤前的准备工作，例如切换 Tab、跳转路由、展开面板或加载数据
+   *
+   * 无论前进、后退、打开 Tour 还是外部修改 `currentStep`，进入该步骤前都会执行，
+   * 因此只需声明“这一步需要页面处于什么状态”，不必分别处理上一步和下一步。
+   *
+   * - 返回 Promise 时会等待完成，期间停留在当前步骤，仍可跳过
+   * - 完成后继续等待 `target` 出现并稳定，最长 `targetTimeout`
+   * - 返回 `false`（或抛出错误）时不进入该步骤；若发生在打开 Tour 时则关闭 Tour
+   *
+   * 跨路由使用时，请把 Tour 放在不会随页面卸载的公共布局中
+   */
+  beforeEnter?: (
+    context: TourBeforeEnterContext,
+  ) => void | boolean | Promise<void | boolean>;
+  /**
+   * 进入步骤前等待 `target` 出现的最长时间，单位 ms，超时后仍会进入并显示提示
+   * @default 配置了 `beforeEnter` 时为 3000，否则为 0（不等待）
+   */
+  targetTimeout?: number;
+  /** 进入当前步骤后的回调。需要先改变页面再高亮目标时，请使用 `beforeEnter` */
   onEnter?: () => void;
-  /** 离开当前步骤前的回调 */
+  /** 离开当前步骤后的回调，在下一步骤的 `onEnter` 之前触发 */
   onLeave?: () => void;
 }
 
@@ -78,6 +127,8 @@ export interface TourRenderContext {
   isFirstStep: boolean;
   /** 当前是否为最后一步 */
   isLastStep: boolean;
+  /** 是否正在为目标步骤做准备，期间 `previous` / `next` 不响应 */
+  isPreparing: boolean;
   /** 切换到上一步 */
   previous: () => void;
   /** 切换到下一步，最后一步会完成并关闭 */
@@ -108,8 +159,8 @@ export interface TourProps {
    * @default 0
    */
   defaultStep?: number;
-  /** 步骤变化回调 */
-  onStepChange?: (stepIndex: number) => void;
+  /** 步骤变化回调，在 `beforeEnter` 完成后触发 */
+  onStepChange?: (stepIndex: number, details: TourStepChangeDetails) => void;
   /** 点击完成或最后一步继续后的回调 */
   onFinish?: () => void;
   /** 点击跳过或按 Escape 关闭后的回调 */
@@ -179,6 +230,8 @@ export interface TourLabels {
   stepStatus: (current: number, total: number) => string;
   /** 当前步骤的目标元素不可见时的提示 */
   targetUnavailable: string;
+  /** 供屏幕阅读器播报：正在为即将进入的步骤做准备 */
+  preparing: string;
 }
 
 /** Tour 默认界面文案 */
@@ -190,6 +243,7 @@ export const DEFAULT_TOUR_LABELS: TourLabels = {
   done: "完成",
   stepStatus: (current, total) => `第 ${current} 步，共 ${total} 步`,
   targetUnavailable: "当前目标暂不可见，你仍然可以继续下一步或跳过引导。",
+  preparing: "正在准备，请稍候",
 };
 
 interface TourRect {
@@ -242,6 +296,12 @@ const SCROLL_STABLE_THRESHOLD = 0.5;
 const SCROLL_MIN_SETTLE_DURATION = 220;
 const SCROLL_NO_MOVEMENT_SETTLE_DURATION = 320;
 const SCROLL_MAX_SETTLE_DURATION = 1600;
+const DEFAULT_TARGET_TIMEOUT = 3000;
+// 目标出现后等待入场动画结束的上限，避免一直在动的目标卡住引导
+const TARGET_MAX_STABILIZE_DURATION = 600;
+const TARGET_WATCH_INTERVAL = 100;
+// 准备很快完成时不显示加载状态，避免闪烁
+const PREPARING_INDICATOR_DELAY = 150;
 
 const layoutTransition = {
   type: "spring" as const,
@@ -371,20 +431,65 @@ const resolveTarget = (
 ): HTMLElement | null => {
   if (!target || typeof document === "undefined") return null;
 
-  if (typeof target === "string") {
-    return document.querySelector<HTMLElement>(target);
-  }
+  const element =
+    typeof target === "string"
+      ? document.querySelector<HTMLElement>(target)
+      : typeof target === "function"
+        ? target()
+        : target;
 
-  if (typeof target === "function") {
-    return target();
-  }
-
-  if (isHTMLElement(target)) {
-    return target;
-  }
-
-  return null;
+  // 已卸载或 display: none 的元素没有布局盒，视为目标尚未出现
+  return element?.isConnected && element.getClientRects().length > 0
+    ? element
+    : null;
 };
+
+const getTargetTimeout = (step: TourStep) =>
+  step.targetTimeout ?? (step.beforeEnter ? DEFAULT_TARGET_TIMEOUT : 0);
+
+/** 等待目标出现且位置稳定；超时、中止后同样会 resolve，由调用方决定后续 */
+const waitForTarget = (
+  getTarget: () => HTMLElement | null,
+  timeout: number,
+  signal: AbortSignal,
+) =>
+  new Promise<void>((resolve) => {
+    const startedAt = performance.now();
+    let foundAt: number | null = null;
+    let previousTarget: HTMLElement | null = null;
+    let previousRect: TourRect | null = null;
+    let stableFrames = 0;
+
+    const check = () => {
+      if (signal.aborted) return resolve();
+
+      const now = performance.now();
+      const target = getTarget();
+      const rect = target ? toTourRect(target.getBoundingClientRect()) : null;
+      const isStable =
+        target !== null &&
+        target === previousTarget &&
+        rect !== null &&
+        previousRect !== null &&
+        !hasRectChanged(previousRect, rect, SCROLL_STABLE_THRESHOLD);
+
+      stableFrames = isStable ? stableFrames + 1 : 0;
+      foundAt = target ? (foundAt ?? now) : null;
+      previousTarget = target;
+      previousRect = rect;
+
+      if (
+        stableFrames >= SCROLL_STABLE_FRAME_COUNT ||
+        (foundAt !== null && now - foundAt >= TARGET_MAX_STABILIZE_DURATION) ||
+        now - startedAt >= timeout
+      ) {
+        return resolve();
+      }
+      window.requestAnimationFrame(check);
+    };
+
+    window.requestAnimationFrame(check);
+  });
 
 const isEditableTarget = (target: EventTarget | null) => {
   if (!isHTMLElement(target)) return false;
@@ -655,6 +760,7 @@ const getArrowClassName = (placement: TourPlacement) => {
  * - 内置遮罩层、透明聚焦区域和步骤进度
  * - 聚焦区域与 Popover 使用 Motion `layoutId` 平滑迁移
  * - 支持上一步、下一步、跳过、完成、键盘退出与自动滚动定位
+ * - 步骤可用 `beforeEnter` 先切换 Tab、跳转路由或加载数据，等目标出现后再高亮
  * - 弹层高度不超过视口，说明过长时在弹层内部滚动
  *
  * @example
@@ -668,6 +774,12 @@ const getArrowClassName = (placement: TourPlacement) => {
  *       title: "Navigation",
  *       content: "Browse your projects here.",
  *       placement: "right",
+ *     },
+ *     {
+ *       target: "#billing",
+ *       title: "Billing",
+ *       content: "Manage your plan here.",
+ *       beforeEnter: () => setTab("billing"),
  *     },
  *   ]}
  * />
@@ -719,6 +831,12 @@ export function Tour({
   });
   const [hasMeasured, setHasMeasured] = useState(false);
   const [scrollPhase, setScrollPhase] = useState<TourScrollPhase>("idle");
+  // 已完成准备、可以定位目标的步骤；落后于 stepIndex 时继续展示旧步骤
+  const [readyStepIndex, setReadyStepIndex] = useState<number | null>(null);
+  const [preparingDirection, setPreparingDirection] =
+    useState<TourStepDirection | null>(null);
+  const [showPreparing, setShowPreparing] = useState(false);
+  const [locateVersion, setLocateVersion] = useState(0);
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const measureFrameRef = useRef<number | null>(null);
@@ -733,6 +851,10 @@ export function Tour({
   const scrollHasMovedRef = useRef(false);
   const previousActiveElementRef = useRef<Element | null>(null);
   const lastEnteredStepRef = useRef<number | null>(null);
+  const spotlightRectRef = useRef<TourRect | null>(null);
+  const preparationRef = useRef<AbortController | null>(null);
+  // 由 next / previous 提前准备好的步骤，步骤真正切换后不再重复执行 beforeEnter
+  const preparedStepRef = useRef<number | null>(null);
 
   const isOpenControlled = open !== undefined;
   const isStepControlled = currentStep !== undefined;
@@ -779,9 +901,98 @@ export function Tour({
       if (!isStepControlled) {
         setInternalStep(clampedStep);
       }
-      onStepChange?.(clampedStep);
+      onStepChange?.(clampedStep, {
+        previousStepIndex: stepIndex,
+        direction: clampedStep >= stepIndex ? "next" : "previous",
+      });
     },
-    [isStepControlled, maxStepIndex, onStepChange],
+    [isStepControlled, maxStepIndex, onStepChange, stepIndex],
+  );
+
+  // 准备工作可能跨越多次渲染，完成时要读取最新的 props
+  const latestRef = useRef({ steps, setOpenState, setStepState });
+  useEffect(() => {
+    latestRef.current = { steps, setOpenState, setStepState };
+  });
+
+  const cancelPreparation = useCallback(() => {
+    if (!preparationRef.current) return;
+    preparationRef.current.abort();
+    preparationRef.current = null;
+    setPreparingDirection(null);
+  }, []);
+
+  /** 执行 beforeEnter 并等待目标；无需准备的步骤会同步完成 */
+  const prepareStep = useCallback(
+    (
+      nextStepIndex: number,
+      previousStepIndex: number | null,
+      direction: TourStepDirection,
+      onSettled: (allowed: boolean) => void,
+    ) => {
+      cancelPreparation();
+      preparedStepRef.current = null;
+
+      const step = latestRef.current.steps[nextStepIndex];
+      if (!step || (!step.beforeEnter && getTargetTimeout(step) <= 0)) {
+        onSettled(true);
+        return;
+      }
+
+      const controller = new AbortController();
+      const { signal } = controller;
+      preparationRef.current = controller;
+      setPreparingDirection(direction);
+
+      const run = async () => {
+        // 推迟到微任务，严格模式下被立即清理的那次 effect 不会触发 beforeEnter
+        await Promise.resolve();
+        if (signal.aborted) return;
+
+        let allowed = true;
+        try {
+          const result = await step.beforeEnter?.({
+            stepIndex: nextStepIndex,
+            previousStepIndex,
+            direction,
+            signal,
+          });
+          allowed = result !== false;
+        } catch (error) {
+          if (signal.aborted) return;
+          console.error("[Tour] beforeEnter 执行失败，已停留在原步骤", error);
+          allowed = false;
+        }
+
+        if (allowed && !signal.aborted) {
+          await waitForTarget(
+            () => resolveTarget(latestRef.current.steps[nextStepIndex]?.target),
+            getTargetTimeout(step),
+            signal,
+          );
+        }
+        if (signal.aborted) return;
+
+        preparationRef.current = null;
+        setPreparingDirection(null);
+        onSettled(allowed);
+      };
+      void run();
+    },
+    [cancelPreparation],
+  );
+
+  const navigate = useCallback(
+    (nextStepIndex: number, direction: "next" | "previous") => {
+      if (preparationRef.current) return;
+
+      prepareStep(nextStepIndex, stepIndex, direction, (allowed) => {
+        if (!allowed) return;
+        preparedStepRef.current = nextStepIndex;
+        latestRef.current.setStepState(nextStepIndex);
+      });
+    },
+    [prepareStep, stepIndex],
   );
 
   const skip = useCallback(() => {
@@ -796,16 +1007,16 @@ export function Tour({
 
   const previous = useCallback(() => {
     if (isRequestedFirstStep) return;
-    setStepState(stepIndex - 1);
-  }, [isRequestedFirstStep, setStepState, stepIndex]);
+    navigate(stepIndex - 1, "previous");
+  }, [isRequestedFirstStep, navigate, stepIndex]);
 
   const next = useCallback(() => {
     if (isRequestedLastStep) {
       finish();
       return;
     }
-    setStepState(stepIndex + 1);
-  }, [finish, isRequestedLastStep, setStepState, stepIndex]);
+    navigate(stepIndex + 1, "next");
+  }, [finish, isRequestedLastStep, navigate, stepIndex]);
 
   const updateMeasurement = useCallback(
     (
@@ -813,18 +1024,27 @@ export function Tour({
       nextTarget: HTMLElement | null,
       nextViewport: ViewportSize,
     ) => {
+      // 准备下一步或滚动途中，旧目标可能已随页面切换卸载，保持原位直到新目标就绪
+      if (
+        !nextTarget &&
+        (preparationRef.current || scrollPhaseRef.current === "scrolling")
+      ) {
+        return;
+      }
+
       setViewport(nextViewport);
       setTargetElement(nextTarget);
       setHasMeasured(true);
 
-      if (!nextTarget) {
-        setSpotlightRect(null);
-        return;
-      }
-
-      const targetRect = toTourRect(nextTarget.getBoundingClientRect());
-      const padding = step.spotlightPadding ?? DEFAULT_SPOTLIGHT_PADDING;
-      setSpotlightRect(expandRect(targetRect, padding, nextViewport));
+      const nextRect = nextTarget
+        ? expandRect(
+            toTourRect(nextTarget.getBoundingClientRect()),
+            step.spotlightPadding ?? DEFAULT_SPOTLIGHT_PADDING,
+            nextViewport,
+          )
+        : null;
+      spotlightRectRef.current = nextRect;
+      setSpotlightRect(nextRect);
     },
     [],
   );
@@ -986,6 +1206,7 @@ export function Tour({
       setScrollPhaseState("idle");
       setVisualStepIndex(defaultStep);
       setTargetElement(null);
+      spotlightRectRef.current = null;
       setSpotlightRect(null);
       setHasMeasured(false);
     }
@@ -996,8 +1217,70 @@ export function Tour({
     setScrollPhaseState,
   ]);
 
+  const hasSteps = steps.length > 0;
+  const readyStepIndexRef = useRef<number | null>(null);
+
+  // 只跟随打开状态与步骤下标：准备期间父组件重渲染、steps 重建都不应重新执行
+  useEffect(() => {
+    const markReady = (nextReadyStep: number | null) => {
+      readyStepIndexRef.current = nextReadyStep;
+      setReadyStepIndex(nextReadyStep);
+    };
+
+    if (!resolvedOpen || !hasSteps) {
+      preparedStepRef.current = null;
+      markReady(null);
+      return;
+    }
+
+    if (preparedStepRef.current === stepIndex) {
+      preparedStepRef.current = null;
+      markReady(stepIndex);
+      return cancelPreparation;
+    }
+
+    const previousStepIndex = readyStepIndexRef.current;
+    const direction =
+      previousStepIndex === null
+        ? "open"
+        : stepIndex >= previousStepIndex
+          ? "next"
+          : "previous";
+
+    prepareStep(stepIndex, previousStepIndex, direction, (allowed) => {
+      if (allowed) {
+        markReady(stepIndex);
+      } else if (previousStepIndex === null) {
+        latestRef.current.setOpenState(false);
+      } else {
+        // 外部跳转被拒绝，通知外部回到原步骤
+        preparedStepRef.current = previousStepIndex;
+        latestRef.current.setStepState(previousStepIndex);
+      }
+    });
+
+    return cancelPreparation;
+  }, [cancelPreparation, hasSteps, prepareStep, resolvedOpen, stepIndex]);
+
+  useEffect(() => {
+    if (!preparingDirection) {
+      setShowPreparing(false);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setShowPreparing(true),
+      PREPARING_INDICATOR_DELAY,
+    );
+    return () => window.clearTimeout(timer);
+  }, [preparingDirection]);
+
   useEffect(() => {
     if (!resolvedOpen || !requestedStep) return;
+    if (readyStepIndex !== stepIndex || preparationRef.current) {
+      // 滚动途中被外部跳转打断时恢复显示，准备期间停留在旧步骤
+      if (preparationRef.current) setScrollPhaseState("idle");
+      return;
+    }
 
     let cancelled = false;
     cancelScrollTracking();
@@ -1046,6 +1329,11 @@ export function Tour({
           if (!cancelled) {
             const refreshedViewport = getViewportSize();
             const refreshedTarget = resolveTarget(requestedStep.target);
+            // onEnter 等同步操作刚渲染出目标时，重新走一遍包含滚动的定位流程
+            if (!target && refreshedTarget) {
+              setLocateVersion((version) => version + 1);
+              return;
+            }
             updateMeasurement(
               requestedStep,
               refreshedTarget,
@@ -1070,7 +1358,9 @@ export function Tour({
     };
   }, [
     cancelScrollTracking,
+    locateVersion,
     prefersReducedMotion,
+    readyStepIndex,
     requestedStep,
     requestedStepKey,
     resolvedOpen,
@@ -1080,6 +1370,84 @@ export function Tour({
     stepIndex,
     updateMeasurement,
     viewportPadding,
+  ]);
+
+  // 目标的出现、替换、卸载以及页面内容变化引起的位移都不会触发 scroll / resize，定时核对
+  useEffect(() => {
+    if (
+      !resolvedOpen ||
+      !activeStep ||
+      !hasMeasured ||
+      scrollPhase !== "idle" ||
+      preparingDirection ||
+      readyStepIndex !== clampedVisualStepIndex
+    ) {
+      return;
+    }
+
+    let missingTicks = 0;
+    let pendingTicks = 0;
+    let previousRect: TourRect | null = null;
+
+    const timer = window.setInterval(() => {
+      const target = resolveTarget(activeStep.target);
+
+      if (!target) {
+        previousRect = null;
+        pendingTicks = 0;
+        missingTicks += 1;
+        // 容忍目标重新挂载的瞬间，避免弹层来回跳动
+        if (targetElement && missingTicks === 2) measure();
+        return;
+      }
+
+      missingTicks = 0;
+      const rect = toTourRect(target.getBoundingClientRect());
+      if (targetElement) {
+        const nextRect = expandRect(
+          rect,
+          activeStep.spotlightPadding ?? DEFAULT_SPOTLIGHT_PADDING,
+          getViewportSize(),
+        );
+        if (
+          target !== targetElement ||
+          !spotlightRectRef.current ||
+          hasRectChanged(
+            spotlightRectRef.current,
+            nextRect,
+            SCROLL_STABLE_THRESHOLD,
+          )
+        ) {
+          measure();
+        }
+        return;
+      }
+
+      // 目标迟到：位置稳定后重新定位，此时才会滚动到可视区域
+      const isStable =
+        previousRect !== null &&
+        !hasRectChanged(previousRect, rect, SCROLL_STABLE_THRESHOLD);
+      previousRect = rect;
+      pendingTicks += 1;
+      if (
+        isStable ||
+        pendingTicks * TARGET_WATCH_INTERVAL >= TARGET_MAX_STABILIZE_DURATION
+      ) {
+        setLocateVersion((version) => version + 1);
+      }
+    }, TARGET_WATCH_INTERVAL);
+
+    return () => window.clearInterval(timer);
+  }, [
+    activeStep,
+    clampedVisualStepIndex,
+    hasMeasured,
+    measure,
+    preparingDirection,
+    readyStepIndex,
+    resolvedOpen,
+    scrollPhase,
+    targetElement,
   ]);
 
   useEffect(() => {
@@ -1261,6 +1629,8 @@ export function Tour({
       return;
     }
 
+    if (readyStepIndex !== stepIndex) return;
+
     const previousStepIndex = lastEnteredStepRef.current;
     if (previousStepIndex === stepIndex) return;
 
@@ -1270,7 +1640,7 @@ export function Tour({
 
     requestedStep.onEnter?.();
     lastEnteredStepRef.current = stepIndex;
-  }, [requestedStep, resolvedOpen, stepIndex, steps]);
+  }, [readyStepIndex, requestedStep, resolvedOpen, stepIndex, steps]);
 
   useEffect(() => {
     if (!resolvedOpen || !popoverRef.current) return;
@@ -1332,6 +1702,7 @@ export function Tour({
         totalSteps: steps.length,
         isFirstStep,
         isLastStep,
+        isPreparing: preparingDirection !== null,
         previous,
         next,
         skip,
@@ -1423,6 +1794,21 @@ export function Tour({
           }
         >
           <LayoutGroup id={`${instanceId}-layout`}>
+            {showMask && !hasMeasured && showPreparing && (
+              <motion.div
+                className="pointer-events-auto fixed inset-0 flex items-center justify-center bg-[rgba(2,6,23,0.58)] dark:bg-[rgba(0,0,0,0.68)]"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.2 }}
+                onClick={handleMaskClick}
+              >
+                <Loader2 aria-hidden className="size-5 animate-spin text-white" />
+                <span role="status" className="sr-only">
+                  {labels.preparing}
+                </span>
+              </motion.div>
+            )}
+
             {shouldRenderMaskBlockers &&
               blockers.map((blocker) => (
                 <div
@@ -1453,14 +1839,19 @@ export function Tour({
                 className={cn(
                   "fixed pointer-events-none border border-white/70 ring-1 ring-primary/50",
                   "shadow-[0_0_0_9999px_rgba(2,6,23,0.58)] dark:shadow-[0_0_0_9999px_rgba(0,0,0,0.68)]",
+                  "transition-[background-color,border-color] duration-200",
                   spotlightClassName,
+                  // 等待较久时合上聚焦区域，页面已切走，原位置不再对应旧目标
+                  showPreparing &&
+                    "border-transparent bg-[rgba(2,6,23,0.58)] ring-0 transition-[background-color,border-color,border-radius] dark:bg-[rgba(0,0,0,0.68)]",
                 )}
                 style={{
                   top: spotlightRect.top,
                   left: spotlightRect.left,
                   width: spotlightRect.width,
                   height: spotlightRect.height,
-                  borderRadius: spotlightRadius,
+                  // 圆角边缘的抗锯齿会与外侧遮罩叠出亮线，合上时收为直角
+                  borderRadius: showPreparing ? 0 : spotlightRadius,
                 }}
                 transition={positionTransition}
               />
@@ -1474,6 +1865,7 @@ export function Tour({
                 aria-modal={showMask && !allowTargetInteraction}
                 aria-labelledby={titleId}
                 aria-describedby={contentId}
+                aria-busy={preparingDirection !== null || undefined}
                 layout
                 layoutId={`${instanceId}-popover`}
                 className={cn(
@@ -1555,6 +1947,7 @@ export function Tour({
                           clampedVisualStepIndex + 1,
                           steps.length,
                         )}
+                        {showPreparing && ` ${labels.preparing}`}
                       </div>
                     </div>
                     <Badge
@@ -1644,15 +2037,21 @@ export function Tour({
                           variant="outline"
                           size="sm"
                           className={cn(
-                            "h-7 cursor-pointer",
+                            "h-7 cursor-pointer aria-disabled:cursor-default aria-disabled:opacity-60",
                             isCompactFooter
                               ? "gap-1 pl-1.5 pr-2.5 text-xs has-[>svg]:pl-1.5 has-[>svg]:pr-2.5"
                               : "gap-1.5 pl-2 pr-3 has-[>svg]:pl-2 has-[>svg]:pr-3",
                           )}
                           disabled={isFirstStep}
+                          aria-disabled={showPreparing || undefined}
                           onClick={previous}
                         >
-                          <ChevronLeft className="size-3.5" />
+                          {showPreparing &&
+                          preparingDirection === "previous" ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <ChevronLeft className="size-3.5" />
+                          )}
                           {isCompactFooter
                             ? labels.previousCompact
                             : labels.previous}
@@ -1661,7 +2060,7 @@ export function Tour({
                           type="button"
                           size="sm"
                           className={cn(
-                            "h-7 cursor-pointer",
+                            "h-7 cursor-pointer aria-disabled:cursor-default aria-disabled:opacity-60",
                             isCompactFooter && "text-xs",
                             isLastStep
                               ? isCompactFooter
@@ -1671,10 +2070,16 @@ export function Tour({
                                 ? "gap-1 pl-2.5 pr-1.5 has-[>svg]:pl-2.5 has-[>svg]:pr-1.5"
                                 : "gap-1.5 pl-3 pr-2 has-[>svg]:pl-3 has-[>svg]:pr-2",
                           )}
+                          aria-disabled={showPreparing || undefined}
                           onClick={next}
                         >
                           {isLastStep ? labels.done : labels.next}
-                          {!isLastStep && <ChevronRight className="size-3.5" />}
+                          {!isLastStep &&
+                            (showPreparing && preparingDirection === "next" ? (
+                              <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                              <ChevronRight className="size-3.5" />
+                            ))}
                         </Button>
                       </div>
                     </motion.div>

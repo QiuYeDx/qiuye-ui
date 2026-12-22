@@ -130,11 +130,21 @@ export interface TourStep {
    */
   popoverClassName?: string;
   /**
+   * 进入步骤前的准备（切换 Tab、跳转路由、加载数据），返回 false 时不进入。
+   */
+  beforeEnter?: (
+    context: TourBeforeEnterContext,
+  ) => void | boolean | Promise<void | boolean>;
+  /**
+   * 进入步骤前等待 target 出现的最长时间，配置了 beforeEnter 时默认 3000，否则为 0。
+   */
+  targetTimeout?: number;
+  /**
    * 进入当前步骤后的回调。
    */
   onEnter?: () => void;
   /**
-   * 离开当前步骤前的回调。
+   * 离开当前步骤后的回调。
    */
   onLeave?: () => void;
 }
@@ -171,9 +181,9 @@ export interface TourProps {
    */
   defaultStep?: number;
   /**
-   * 步骤变化回调。
+   * 步骤变化回调，在 beforeEnter 完成后触发。
    */
-  onStepChange?: (stepIndex: number) => void;
+  onStepChange?: (stepIndex: number, details: TourStepChangeDetails) => void;
   /**
    * 点击完成或走到最后一步后的回调。
    */
@@ -387,7 +397,24 @@ const tourTransition = {
 
 - 首次进入步骤后等待 `requestAnimationFrame` 重新查询，给 React 渲染留一帧时间。
 - 仍不存在时触发内部 missing 状态，不渲染 spotlight，popover 居中提示当前步骤不可定位，并保留 `Skip` / `Next`。
-- 后续 resize、scroll 或重新打开时继续尝试解析。
+- 打开期间每 100ms 核对一次目标：迟到的目标在位置稳定后重新走滚动与高亮流程，被替换、卸载或因页面内容变化而移动时重新测量。
+- 已卸载或 `display: none` 的元素没有布局盒，同样视为不存在。
+
+### 步骤准备（1.2.0）
+
+步骤声明“需要页面处于什么状态”，而不是监听上一步 / 下一步按钮，因此前进、后退、打开和外部跳转共用同一份 `beforeEnter`：
+
+1. 执行 `beforeEnter` 并等待 Promise，期间停留在旧步骤，`previous` / `next` 不响应，仍可跳过。
+2. 等待 `target` 出现且连续数帧位置稳定，最长 `targetTimeout`。
+3. 切换步骤并触发 `onStepChange`，再滚动、高亮，触发 `onLeave` / `onEnter`。
+
+约束：
+
+- 没有 `beforeEnter` 且 `targetTimeout` 为 0 的步骤同步切换，不增加等待。
+- 准备只跟随打开状态与步骤下标，父组件重渲染或 `steps` 重建不会中断或重复执行；关闭、卸载、改去其他步骤时通过 `signal` 中止。
+- 返回 `false` 或抛出错误时停留在旧步骤；打开时被拒绝则关闭 Tour；受控跳转被拒绝时通过 `onStepChange` 通知外部回到原步骤。
+- 准备超过 150ms 才显示加载状态，并合上聚焦区域，避免高亮已经切走的旧位置。
+- 跨路由使用时，Tour 必须放在不会随页面卸载的公共布局中。
 
 ### 自动滚动
 

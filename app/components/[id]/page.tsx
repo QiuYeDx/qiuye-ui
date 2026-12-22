@@ -366,7 +366,7 @@ export default async function ComponentDetailPage({
                       )}
                     </h2>
                     <p className="text-sm text-muted-foreground">
-                      {propsInfo.componentName} 组件支持的属性和参数
+                      {propsInfo.componentName} 支持的属性和参数
                     </p>
                   </div>
                   <div className="overflow-x-auto rounded-md border">

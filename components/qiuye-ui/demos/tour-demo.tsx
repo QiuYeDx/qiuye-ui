@@ -4,6 +4,7 @@ import React from "react";
 import {
   BarChart3,
   CheckCircle2,
+  CreditCard,
   FolderKanban,
   MoveHorizontal,
   PanelLeft,
@@ -17,6 +18,8 @@ import {
 } from "@/components/qiuye-ui/tour";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 
 /** 演示内容是英文产品，同时展示如何用 `labels` 替换默认的中文文案 */
@@ -29,12 +32,42 @@ const ENGLISH_TOUR_LABELS: TourLabels = {
   stepStatus: (current, total) => `Step ${current} of ${total}`,
   targetUnavailable:
     "This target isn't visible right now. You can still continue or skip the tour.",
+  preparing: "Getting the next step ready",
 };
+
+/** 模拟切换后才加载的内容 */
+function BillingPanel() {
+  const [loaded, setLoaded] = React.useState(false);
+
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => setLoaded(true), 900);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  if (!loaded) return <Skeleton className="h-[74px] w-full rounded-md" />;
+
+  return (
+    <section
+      id="tour-tabs-billing"
+      className="rounded-md border bg-background p-4 shadow-sm"
+    >
+      <div className="flex items-center gap-2 text-sm font-semibold">
+        <CreditCard className="size-4 text-primary" />
+        Team plan
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">
+        12 of 20 seats used, renews on the 1st.
+      </p>
+    </section>
+  );
+}
 
 /** Tour 组件完整演示 */
 export function TourDemo() {
   const [open, setOpen] = React.useState(false);
   const [scrollTourOpen, setScrollTourOpen] = React.useState(false);
+  const [tabsTourOpen, setTabsTourOpen] = React.useState(false);
+  const [settingsTab, setSettingsTab] = React.useState("profile");
   const [wideProjects, setWideProjects] = React.useState(false);
   const scrollViewportRef = React.useRef<HTMLDivElement>(null);
 
@@ -83,6 +116,35 @@ export function TourDemo() {
         content:
           "The final checkpoint lives farther down the timeline, so moving here triggers a real scrollIntoView transition.",
         placement: "left",
+      },
+    ],
+    [],
+  );
+
+  // 每一步只声明自己需要哪个 Tab，前进和后退都会先切好再高亮
+  const tabsSteps = React.useMemo<TourStep[]>(
+    () => [
+      {
+        target: "#tour-tabs-profile",
+        title: "Profile",
+        content: "Start with how your team sees you.",
+        placement: "bottom",
+        beforeEnter: () => setSettingsTab("profile"),
+      },
+      {
+        target: "#tour-tabs-notifications",
+        title: "Notifications",
+        content: "The tour switches to this tab before highlighting it.",
+        placement: "bottom",
+        beforeEnter: () => setSettingsTab("notifications"),
+      },
+      {
+        target: "#tour-tabs-billing",
+        title: "Billing",
+        content:
+          "This panel loads after the tab opens. The tour waits until it is on screen.",
+        placement: "bottom",
+        beforeEnter: () => setSettingsTab("billing"),
       },
     ],
     [],
@@ -291,6 +353,66 @@ export function TourDemo() {
           </section>
         </div>
       </section>
+
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold">Settings tabs</h3>
+            <p className="text-xs text-muted-foreground">
+              Each step opens its own tab first, using beforeEnter.
+            </p>
+          </div>
+          <Button type="button" size="sm" onClick={() => setTabsTourOpen(true)}>
+            Start tabs tour
+          </Button>
+        </div>
+
+        <Tabs
+          value={settingsTab}
+          onValueChange={setSettingsTab}
+          className="min-h-[150px] rounded-lg border bg-muted/20 p-3"
+        >
+          <TabsList>
+            <TabsTrigger value="profile">Profile</TabsTrigger>
+            <TabsTrigger value="notifications">Notifications</TabsTrigger>
+            <TabsTrigger value="billing">Billing</TabsTrigger>
+          </TabsList>
+          <TabsContent value="profile">
+            <section
+              id="tour-tabs-profile"
+              className="rounded-md border bg-background p-4 shadow-sm"
+            >
+              <div className="text-sm font-semibold">Avery Chen</div>
+              <p className="mt-2 text-xs text-muted-foreground">
+                Product designer, Shanghai
+              </p>
+            </section>
+          </TabsContent>
+          <TabsContent value="notifications">
+            <section
+              id="tour-tabs-notifications"
+              className="rounded-md border bg-background p-4 shadow-sm"
+            >
+              <div className="text-sm font-semibold">Weekly digest</div>
+              <p className="mt-2 text-xs text-muted-foreground">
+                A summary of project activity, sent every Monday.
+              </p>
+            </section>
+          </TabsContent>
+          <TabsContent value="billing">
+            <BillingPanel />
+          </TabsContent>
+        </Tabs>
+      </section>
+
+      <Tour
+        open={tabsTourOpen}
+        onOpenChange={setTabsTourOpen}
+        steps={tabsSteps}
+        maskClosable
+        popoverWidth={340}
+        labels={ENGLISH_TOUR_LABELS}
+      />
 
       <Tour
         open={open}

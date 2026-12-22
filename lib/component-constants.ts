@@ -390,6 +390,7 @@ return (
 import { Button } from "@/components/ui/button";
 import { useState } from "react";`,
     usage: `const [open, setOpen] = useState(false);
+const [tab, setTab] = useState("profile");
 
 return (
   <>
@@ -409,6 +410,13 @@ return (
           title: "Search",
           content: "Find anything in your workspace.",
           placement: "bottom",
+        },
+        {
+          target: "#billing",
+          title: "Billing",
+          content: "Manage your plan here.",
+          // 进入这一步前先切换页面状态，目标出现后再高亮
+          beforeEnter: () => setTab("billing"),
         },
       ]}
     />

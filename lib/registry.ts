@@ -4535,154 +4535,269 @@ export const componentRegistry: ComponentRegistry = {
   [ComponentId.TOUR]: {
     name: "Tour",
     description:
-      "产品引导组件：基于目标 selector 高亮页面元素并展示步骤 Popover，内置遮罩聚焦、Motion layoutId 迁移动画、进度显示、上一步/下一步/跳过与自动滚动定位。",
+      "产品引导组件：基于目标 selector 高亮页面元素并展示步骤 Popover，内置遮罩聚焦、Motion layoutId 迁移动画、进度显示、上一步/下一步/跳过与自动滚动定位；步骤可通过 beforeEnter 先切换 Tab、跳转路由或加载数据，等目标出现后再高亮。",
     category: "浮层与引导",
     dependencies: ["motion", "lucide-react"],
     files: {
       component: "components/qiuye-ui/tour.tsx",
       demo: "components/qiuye-ui/demos/tour-demo.tsx",
     },
-    props: [
+    propsInfo: [
       {
-        name: "steps",
-        type: "TourStep[]",
-        description:
-          "引导步骤列表，每个步骤包含 target、title、content、placement 等配置",
-        required: true,
+        componentName: "Tour",
+        props: [
+          {
+            name: "steps",
+            type: "TourStep[]",
+            description:
+              "引导步骤列表，每个步骤包含 target、title、content、placement 等配置",
+            required: true,
+          },
+          {
+            name: "open",
+            type: "boolean",
+            description: "受控打开状态",
+            required: false,
+          },
+          {
+            name: "defaultOpen",
+            type: "boolean",
+            description: "非受控默认打开状态",
+            required: false,
+            default: "false",
+          },
+          {
+            name: "onOpenChange",
+            type: "(open: boolean) => void",
+            description: "打开状态变化回调",
+            required: false,
+          },
+          {
+            name: "currentStep",
+            type: "number",
+            description: "受控当前步骤下标，从 0 开始",
+            required: false,
+          },
+          {
+            name: "defaultStep",
+            type: "number",
+            description: "非受控默认步骤下标",
+            required: false,
+            default: "0",
+          },
+          {
+            name: "onStepChange",
+            type: "(stepIndex: number, details: { previousStepIndex: number; direction: \"next\" | \"previous\" }) => void",
+            description: "步骤变化回调，在 beforeEnter 完成后触发",
+            required: false,
+          },
+          {
+            name: "onFinish",
+            type: "() => void",
+            description: "完成 Tour 后的回调",
+            required: false,
+          },
+          {
+            name: "onSkip",
+            type: "() => void",
+            description: "跳过 Tour 或按 Escape 关闭后的回调",
+            required: false,
+          },
+          {
+            name: "scrollIntoView",
+            type: "boolean",
+            description: "进入步骤时是否自动滚动目标元素到可视区域",
+            required: false,
+            default: "true",
+          },
+          {
+            name: "allowTargetInteraction",
+            type: "boolean",
+            description:
+              "是否允许用户点击聚焦区域内的目标元素，开启后按 Tab 也能在弹层与目标之间切换",
+            required: false,
+            default: "false",
+          },
+          {
+            name: "maskClosable",
+            type: "boolean",
+            description: "点击遮罩层外部时是否跳过并关闭 Tour",
+            required: false,
+            default: "false",
+          },
+          {
+            name: "showMask",
+            type: "boolean",
+            description: "是否显示遮罩层与聚焦高亮",
+            required: false,
+            default: "true",
+          },
+          {
+            name: "zIndex",
+            type: "number",
+            description: "顶层浮层 z-index",
+            required: false,
+            default: "80",
+          },
+          {
+            name: "popoverWidth",
+            type: "number",
+            description: "Popover 最大宽度（像素）",
+            required: false,
+            default: "340",
+          },
+          {
+            name: "viewportPadding",
+            type: "number",
+            description: "Popover 与视口边缘的安全距离（像素）",
+            required: false,
+            default: "16",
+          },
+          {
+            name: "popoverClassName",
+            type: "string",
+            description: "Popover 额外类名",
+            required: false,
+          },
+          {
+            name: "spotlightClassName",
+            type: "string",
+            description: "聚焦区域额外类名",
+            required: false,
+          },
+          {
+            name: "renderFooter",
+            type: "(context: TourRenderContext) => React.ReactNode",
+            description:
+              "自定义底部操作区；context 中的 isPreparing 表示正在为目标步骤做准备，可用于显示加载状态",
+            required: false,
+          },
+          {
+            name: "labels",
+            type: "Partial<TourLabels>",
+            description:
+              "界面文案（用于国际化）：skip、previous、previousCompact、next、done、stepStatus(current, total)、targetUnavailable、preparing；未传入的字段使用 DEFAULT_TOUR_LABELS",
+            required: false,
+          },
+          {
+            name: "className",
+            type: "string",
+            description: "根浮层额外类名",
+            required: false,
+          },
+        ],
       },
       {
-        name: "open",
-        type: "boolean",
-        description: "受控打开状态",
-        required: false,
-      },
-      {
-        name: "defaultOpen",
-        type: "boolean",
-        description: "非受控默认打开状态",
-        required: false,
-        default: "false",
-      },
-      {
-        name: "onOpenChange",
-        type: "(open: boolean) => void",
-        description: "打开状态变化回调",
-        required: false,
-      },
-      {
-        name: "currentStep",
-        type: "number",
-        description: "受控当前步骤下标，从 0 开始",
-        required: false,
-      },
-      {
-        name: "defaultStep",
-        type: "number",
-        description: "非受控默认步骤下标",
-        required: false,
-        default: "0",
-      },
-      {
-        name: "onStepChange",
-        type: "(stepIndex: number) => void",
-        description: "步骤变化回调",
-        required: false,
-      },
-      {
-        name: "onFinish",
-        type: "() => void",
-        description: "完成 Tour 后的回调",
-        required: false,
-      },
-      {
-        name: "onSkip",
-        type: "() => void",
-        description: "跳过 Tour 或按 Escape 关闭后的回调",
-        required: false,
-      },
-      {
-        name: "scrollIntoView",
-        type: "boolean",
-        description: "进入步骤时是否自动滚动目标元素到可视区域",
-        required: false,
-        default: "true",
-      },
-      {
-        name: "allowTargetInteraction",
-        type: "boolean",
-        description:
-          "是否允许用户点击聚焦区域内的目标元素，开启后按 Tab 也能在弹层与目标之间切换",
-        required: false,
-        default: "false",
-      },
-      {
-        name: "maskClosable",
-        type: "boolean",
-        description: "点击遮罩层外部时是否跳过并关闭 Tour",
-        required: false,
-        default: "false",
-      },
-      {
-        name: "showMask",
-        type: "boolean",
-        description: "是否显示遮罩层与聚焦高亮",
-        required: false,
-        default: "true",
-      },
-      {
-        name: "zIndex",
-        type: "number",
-        description: "顶层浮层 z-index",
-        required: false,
-        default: "80",
-      },
-      {
-        name: "popoverWidth",
-        type: "number",
-        description: "Popover 最大宽度（像素）",
-        required: false,
-        default: "340",
-      },
-      {
-        name: "viewportPadding",
-        type: "number",
-        description: "Popover 与视口边缘的安全距离（像素）",
-        required: false,
-        default: "16",
-      },
-      {
-        name: "popoverClassName",
-        type: "string",
-        description: "Popover 额外类名",
-        required: false,
-      },
-      {
-        name: "spotlightClassName",
-        type: "string",
-        description: "聚焦区域额外类名",
-        required: false,
-      },
-      {
-        name: "renderFooter",
-        type: "(context: TourRenderContext) => React.ReactNode",
-        description: "自定义底部操作区",
-        required: false,
-      },
-      {
-        name: "labels",
-        type: "Partial<TourLabels>",
-        description:
-          "界面文案（用于国际化）：skip、previous、previousCompact、next、done、stepStatus(current, total)、targetUnavailable；未传入的字段使用 DEFAULT_TOUR_LABELS",
-        required: false,
-      },
-      {
-        name: "className",
-        type: "string",
-        description: "根浮层额外类名",
-        required: false,
+        componentName: "TourStep",
+        props: [
+          {
+            name: "target",
+            type: "string | HTMLElement | (() => HTMLElement | null)",
+            description:
+              "被引导的目标元素；传字符串时作为选择器查询。目标暂时不存在或被隐藏时显示提示，出现后自动滚动并高亮",
+            required: true,
+          },
+          {
+            name: "title",
+            type: "React.ReactNode",
+            description:
+              "Popover 标题",
+            required: true,
+          },
+          {
+            name: "content",
+            type: "React.ReactNode",
+            description:
+              "Popover 正文内容",
+            required: true,
+          },
+          {
+            name: "beforeEnter",
+            type: "(context: TourBeforeEnterContext) => void | boolean | Promise<void | boolean>",
+            description:
+              "进入步骤前的准备工作，例如切换 Tab 或跳转路由；前进、后退、打开 Tour 和外部跳转都会执行。支持异步，完成后等待 target 出现再切换；返回 false 则不进入该步骤。context 包含 stepIndex、previousStepIndex、direction（next / previous / open）和 signal。跨路由使用时，请把 Tour 放在不会随页面卸载的公共布局中",
+            required: false,
+          },
+          {
+            name: "targetTimeout",
+            type: "number",
+            description:
+              "进入步骤前等待 target 出现的最长时间（毫秒），超时后仍会进入并显示提示；未配置 beforeEnter 时默认为 0",
+            required: false,
+            default: "3000",
+          },
+          {
+            name: "onEnter",
+            type: "() => void",
+            description:
+              "进入步骤后的回调；需要先改变页面再高亮时请使用 beforeEnter",
+            required: false,
+          },
+          {
+            name: "onLeave",
+            type: "() => void",
+            description:
+              "离开步骤后的回调，在下一步骤的 onEnter 之前触发",
+            required: false,
+          },
+          {
+            name: "placement",
+            type: '"top" | "right" | "bottom" | "left"',
+            description:
+              "Popover 相对目标的优先展示方向",
+            required: false,
+            default: "bottom",
+          },
+          {
+            name: "align",
+            type: '"start" | "center" | "end"',
+            description:
+              "Popover 在交叉轴上的对齐方式",
+            required: false,
+            default: "center",
+          },
+          {
+            name: "id",
+            type: "string",
+            description:
+              "步骤唯一标识，不传时使用步骤下标",
+            required: false,
+          },
+          {
+            name: "offset",
+            type: "number",
+            description:
+              "Popover 与聚焦区域边缘的距离（像素）",
+            required: false,
+            default: "14",
+          },
+          {
+            name: "spotlightPadding",
+            type: "number",
+            description:
+              "聚焦区域内边距（像素）",
+            required: false,
+            default: "8",
+          },
+          {
+            name: "spotlightRadius",
+            type: "number",
+            description:
+              "聚焦区域圆角（像素）",
+            required: false,
+            default: "12",
+          },
+          {
+            name: "popoverClassName",
+            type: "string",
+            description:
+              "当前步骤 Popover 的额外类名",
+            required: false,
+          },
+        ],
       },
     ],
-    version: "1.1.0",
+    version: "1.2.0",
     author: "QiuYeDx",
     tags: [
       "tour",
