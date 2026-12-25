@@ -2847,7 +2847,7 @@ export const componentRegistry: ComponentRegistry = {
         ],
       },
     ],
-    version: "1.0.2",
+    version: "1.0.3",
     author: "QiuYeDx",
     tags: ["dialog", "modal", "scrollable", "popup", "overlay", "shadcn"],
     cliName: "scrollable-dialog",

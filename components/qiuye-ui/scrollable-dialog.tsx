@@ -141,6 +141,17 @@ function ScrollableDialog({
   const handleCloseAutoFocus = React.useCallback((event: Event) => {
     const previous = previousFocusRef.current;
     previousFocusRef.current = null;
+    // 关闭的同时焦点已被主动移到弹窗之外（如填入某个输入框、打开下一个弹窗）：保持现状，不抢回来
+    const active = document.activeElement;
+    const container = event.target;
+    if (
+      active &&
+      active !== document.body &&
+      !(container instanceof Node && container.contains(active))
+    ) {
+      event.preventDefault();
+      return;
+    }
     if (!(previous instanceof HTMLElement) || !previous.isConnected) return;
     event.preventDefault();
     previous.focus({ preventScroll: true });
